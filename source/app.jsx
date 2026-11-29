@@ -239,10 +239,10 @@ function RefreshPrompt({preset, choose}) {
   return <dialog className="refresh-prompt" ref={dialog} aria-labelledby="refresh-title"
     onCancel={e=>{e.preventDefault();choose("cancel")}}>
     <h2 id="refresh-title">플러그인 목록 갱신</h2>
-    <p>‘{preset.name}’에 저장하지 않은 변경사항이 있습니다. 갱신 전에 저장할까요?</p>
+    <p>‘{preset.name}’에 저장하지 않은 변경사항이 있습니다. 빈 프리셋에서 검사합니다. 현재 편집을 저장할까요?</p>
     <div className="actions">
       <button onClick={()=>choose("save")}>저장 후 갱신</button>
-      <button onClick={()=>choose("skip")}>저장하지 않고 갱신</button>
+      <button onClick={()=>choose("skip")}>편집 버리고 갱신</button>
       <button autoFocus onClick={()=>choose("cancel")}>취소</button>
     </div>
   </dialog>;
@@ -518,10 +518,7 @@ const sortFields = {
   device: "Capture Type",
   gain: "Gain",
 };
-function CaptureBrowser({ t, captures, error, retry, render }) {
-  const [layout, setLayout] = useState(null),
-    [layoutError, setLayoutError] = useState(""),
-    [attempt, reload] = useState(0);
+function CaptureBrowser({ t, captures, layout, error, retry, render }) {
   const [tab, setTab] = useState("Folder"),
     [folder, setFolder] = useState(""),
     [query, search] = useState("");
@@ -530,23 +527,6 @@ function CaptureBrowser({ t, captures, error, retry, render }) {
     [options, showOptions] = useState(""),
     [type, filterType] = useState(""),
     [version, filterVersion] = useState("");
-  useEffect(() => {
-    let valid = true;
-    setLayoutError("");
-    api("capture-layout", {early:true,refresh:attempt>0})
-      .then((v) => {
-        if (!valid) return;
-        setLayout(v);
-        if(attempt)retry();
-        return api("capture-layout").then(full=>{if(valid)setLayout(full)});
-      })
-      .catch((e) => {
-        if (valid) setLayoutError(e.message);
-      });
-    return () => {
-      valid = false;
-    };
-  }, [attempt]);
   const folders = layout?.folders || [],
     current = folders.find((f) => f.key === folder);
   const roots = folders
@@ -700,16 +680,9 @@ function CaptureBrowser({ t, captures, error, retry, render }) {
       {error && <button onClick={retry}>{t(error)} · {t("다시 읽기")}</button>}
       {tab === "Folder" && options === "filter" && (
         <button
-          onClick={() => {
-            reload(attempt + 1);
-          }}
+          onClick={retry}
         >
           {t("본체 목록 다시 읽기")}
-        </button>
-      )}
-      {layoutError && (
-        <button onClick={() => reload(attempt + 1)}>
-          {t(layoutError)} · {t("폴더 다시 읽기")}
         </button>
       )}
       {tab === "Library" || (!current && (query || type || version)) ? (
@@ -943,7 +916,6 @@ function App() {
     [filter, setFilter] = useState(""),
     [product, setProduct] = useState(""),
     [captureError, setCaptureError] = useState(""),
-    [retry, setRetry] = useState(0),
     [picked, P] = useState(null),
     [category, C] = useState(""),
     [page, G] = useState(0),
@@ -974,7 +946,6 @@ function App() {
       setIOOpen(false);setOverlay(false);setRefreshPrompt(null);setLibraryOpen(false);
       pointer.current=null;mode.current="waiting";
     }
-    setInitialLoading(false);
   }
   const latest = useRef(null),
     lock = useRef(false),
@@ -995,6 +966,7 @@ function App() {
     S(next);
   }
   const [pluginNotice,setPluginNotice]=useState(""), [syncingPlugins,setSyncingPlugins]=useState(false);
+  const [pluginProgress,setPluginProgress]=useState(null);
   const [refreshPrompt,setRefreshPrompt] = useState(null);
   const pluginRefreshPending = useRef(false);
   const libraryRequest = useRef(0);
@@ -1014,16 +986,27 @@ function App() {
       return;
     }
     if (choice==="save" && !await run("save",{identity:requested.identity,rev:requested.rev,scene:requested.scene})) return;
-    await refreshPlugins();
+    await refreshPlugins(choice==="skip");
   }
-  async function refreshPlugins() {
+  async function refreshPlugins(discard=false) {
     if (pluginRefreshPending.current) return;
     pluginRefreshPending.current=true;
     const version=epoch.current;
+    setPluginProgress(null);
     setSyncingPlugins(true);
     setPluginNotice("");
     try {
-      const result=await api("plugin-refresh");
+      const preset=latest.current;
+      if (!preset) throw Error("Quad Cortex를 USB로 연결하세요.");
+      let status=await api("plugin-refresh",{identity:preset.identity,rev:preset.rev,scene:preset.scene,discard,progress:true});
+      while (status.ticket && !["done","error"].includes(status.phase)) {
+        if (version!==epoch.current) return;
+        setPluginProgress(status);
+        await new Promise(resolve=>setTimeout(resolve,350));
+        status=await api("plugin-refresh-status",{ticket:status.ticket});
+      }
+      if (status.phase==="error") throw Error(status.error);
+      const result=status.result || status;
       if(version!==epoch.current)return;
       if(lib.deviceKey && result.deviceKey && lib.deviceKey!==result.deviceKey){
         L(previous=>({...previous,owned:null}));
@@ -1031,7 +1014,7 @@ function App() {
         return;
       }
       L(previous=>({...previous,deviceKey:result.deviceKey,owned:result.owned}));
-      setPluginNotice([result.owned && ("보유 플러그인 "+result.owned.length+"개 확인"), result.guide].filter(Boolean).join(" · "));
+      setPluginNotice([result.owned && ("보유 플러그인 "+result.owned.length+"개 확인"), result.inactive?.length && ("활성화 불가 "+result.inactive.length+"개"), result.unknown?.length && ("미확인 "+result.unknown.length+"개")].filter(Boolean).join(" · "));
     } catch(error) {
       if(version===epoch.current)setPluginNotice(error.message);
     } finally {
@@ -1039,9 +1022,10 @@ function App() {
       setSyncingPlugins(false);
     }
   }
-  const pluginUnavailable=model=>Boolean(model.plugin) && !lib.owned?.includes(String(model.plugin));
+  const pluginOwnershipUnconfirmed=model=>Boolean(model.plugin) && !lib.owned?.includes(String(model.plugin));
   const [previewChecked,setPreviewChecked]=useState(false);
   const [libraryPending,setLibraryPending]=useState(false);
+  const pendingLibrary = useRef(null);
   async function loadLibrary() {
     setLibraryPending(true);
     const request = ++libraryRequest.current;
@@ -1056,7 +1040,7 @@ function App() {
   }
   async function refresh(force = false) {
     if (
-      lock.current ||
+      pluginRefreshPending.current || lock.current ||
       reading.current ||
       (!force && (document.hidden || pointer.current || Date.now()<nextPoll.current))
     )
@@ -1080,7 +1064,7 @@ function App() {
           previous?.rev === reply.preview.rev && previous.scene === reply.preview.scene &&
           previous.dirty === reply.preview.dirty ? previous : reply.preview);
         if (mode.current !== "browse") {
-          setWaitingReason("released");setInitialLoading(false);
+          setWaitingReason("released");
           setCaptures(null);
           S(null);
           P(null);
@@ -1092,12 +1076,11 @@ function App() {
         return;
       }
       setPaused(false);
-      setInitialLoading(false);
       mode.current = "live";
       const next = reply.unchanged
         ? { ...prevState, deviceName: reply.deviceName, scene: reply.scene, dirty: reply.dirty }
         : reply;
-      if (!latest.current || force) loadLibrary();
+      if (!latest.current || force) pendingLibrary.current=loadLibrary();
       if (version === epoch.current) {
         const prev = latest.current;
         if (
@@ -1142,31 +1125,22 @@ function App() {
   useEffect(() => {
     setFilter("");
   }, [category]);
-  const wantsCaptures = category === "Neural Capture";
-  const captureRequest = useRef(null);
-  useEffect(() => {
-    if (paused || bluetoothMode) return;
-    const request = api("captures",{preload:true}).catch(()=>null);
-    captureRequest.current=request;
-    let valid=true;
-    request.then(rows=>{if(valid && Array.isArray(rows))setCaptures(rows)});
-    return ()=>{valid=false;captureRequest.current=null};
-  },[paused]);
-  useEffect(() => {
-    if (!wantsCaptures || captures !== null) return;
-    let valid = true;
+  const captureGeneration = useRef(0);
+  const [captureLayout,setCaptureLayout] = useState(null);
+  async function readCaptures(refresh=false) {
+    const generation = ++captureGeneration.current;
     setCaptureError("");
-    Promise.resolve(captureRequest.current).then(rows=>rows || (valid ? api("captures") : null))
-      .then((v) => {
-        if (valid && Array.isArray(v)) setCaptures(v);
-      })
-      .catch((e) => {
-        if (valid) setCaptureError(e.message);
-      });
-    return () => {
-      valid = false;
-    };
-  }, [wantsCaptures, captures, retry, paused]);
+    const layout = api("capture-layout",{refresh}).then(value=>{
+      if (generation === captureGeneration.current) setCaptureLayout(value);
+    });
+    const readRows = () => api("captures").then(rows=>{
+      if (generation === captureGeneration.current) setCaptures(rows);
+    });
+    const rows = refresh ? layout.then(readRows) : readRows();
+    const results = await Promise.allSettled([layout,rows]);
+    const failure = results.find(result=>result.status==="rejected");
+    if (failure && generation === captureGeneration.current) setCaptureError(failure.reason.message);
+  }
   async function toggleUsb() {
     if (lock.current) return;
     let release;
@@ -1314,12 +1288,14 @@ function App() {
   const [initialLoading,setInitialLoading]=useState(true);
   const presetRequest = useRef(null);
   const [loadingPresets, setLoadingPresets] = useState(false);
-  function readPresets() {
-    if (presetRequest.current) return presetRequest.current;
-    const request = api("directory-index",{early:true}).then(data => {
-      const entries=data.presets;
+  function readPresets(refresh=false) {
+    if (!refresh && presetRequest.current) return presetRequest.current;
+    const request = api("directory-index",{includeEntries:true,refresh}).then(data => {
+      const entries=data.folders.filter(f=>f.name==="My Presets").flatMap(f=>f.entries);
+
       if (presetRequest.current === request) {
         setFolders(data.folders);
+        if (refresh) setFolderName(name=>data.folders.some(f=>f.name===name) ? name : "My Presets");
         Q(entries);
         setCachedSlots(entries);
       }
@@ -1338,75 +1314,38 @@ function App() {
     if (!liveState) return;
     let current=true;
     setFolders([]);Q([]);setDirectoryError("");
-    readPresets().catch(error => {if(current)setDirectoryError(error.message)});
+    const directory = readPresets().catch(error => {if(current)setDirectoryError(error.message)});
+    Promise.allSettled([directory, readCaptures(), pendingLibrary.current]).then(()=>{
+      if(current)setInitialLoading(false);
+    });
     return () => {
       current=false;
       presetRequest.current = null;
+      ++captureGeneration.current;
+      setCaptureLayout(null);
       setLoadingPresets(false);
     };
   }, [Boolean(liveState),usbPaused]);
   const [folders,setFolders]=useState([]),[folderName,setFolderName]=useState("My Presets");
   const [directoryError,setDirectoryError]=useState("");
-  const [group,setGroup]=useState(null),[groupRetry,retryGroup]=useState(0);
   const directoryNames=[...new Set(["Downloads","Cloud Presets","Factory Presets","My Presets",...folders.map(f=>f.name)])];
   const isDirectory=modal?.kind==="presets";
-  const [directoryRefresh, refreshDirectory] = useState(0);
-  const lastDirectoryRefresh = useRef(0);
-  const readSelectedMyPresets = useRef(false);
-  useEffect(() => {
-    if (!isDirectory) return;
-    let valid = true;
-    const refresh = lastDirectoryRefresh.current !== directoryRefresh;
-    lastDirectoryRefresh.current = directoryRefresh;
-    readPresets().then(() => api("directory-index", {groups:true,refresh})).then(async data => {
-      if (!valid) return;
-      setFolders(data.folders);
-      const complete = data.collecting ? await api("directory-index", {finishDiscovery:true}) : data;
-      if (!valid) return;
-      setFolders(complete.folders);
-      if (refresh) {
-        Q(complete.presets);
-        setCachedSlots(complete.presets);
-        setFolderName(name => complete.folders.some(f=>f.name===name) ? name : "My Presets");
-        retryGroup(n=>n+1);
-      }
-    }).catch(e => { if (valid) setDirectoryError(e.message); });
-    return () => { valid = false; };
-  }, [isDirectory, usbPaused, directoryRefresh]);
-  const visibleSlots=folderName==="My Presets" ? slots : group?.name===folderName ? group.rows : [];
-  const loadingGroup=folderName!=="My Presets" && group?.name!==folderName && !directoryError;
+  function refreshDirectory() {
+    setDirectoryError("");
+    readPresets(true).catch(error=>setDirectoryError(error.message));
+  }
   const directoryRows = React.useMemo(()=>{
-    if (!isDirectory || loadingGroup) return visibleSlots;
-    const folder = folders.find(f=>f.name===folderName && f.local);
-    if (!folder?.emptySlots?.length) return visibleSlots;
-    const emptyRows = folder.emptySlots.map(slot=>({folder:folder.key,slot,name:"Empty",empty:true}));
-    return [...visibleSlots,...emptyRows].sort((a,b)=>a.slot-b.slot);
-  },[isDirectory,loadingGroup,visibleSlots,folders,folderName]);
+    if (!isDirectory) return [];
+    return folders.filter(f=>f.name===folderName).flatMap(f=>{
+      const empty = f.local ? (f.emptySlots || []).map(slot=>({folder:f.key,slot,name:"Empty",empty:true})) : [];
+      return [...f.entries,...empty].sort((a,b)=>a.slot-b.slot);
+    });
+  },[isDirectory,folders,folderName]);
   const [recalled,setRecalled]=useState(null);
   const currentEntry=recalled && s && recalled.identity===s.identity ? recalled : directorySlots.find(x=>x.name===s?.name);
-  useEffect(()=>{
-    if(!isDirectory){readSelectedMyPresets.current=false;return;}
-    if(folderName==="My Presets" && !readSelectedMyPresets.current)return;
-    readSelectedMyPresets.current=false;
-    let valid=true;
-    setDirectoryError("");setGroup(null);
-    readPresets().then(()=>api("directory-group",{name:folderName,includeSlots:true})).then(data=>{
-      if(!valid)return;
-      const rows = Array.isArray(data) ? data : data.rows;
-      if(data.folders?.length)setFolders(previous=>{
-        const changed=new Map(data.folders.map(f=>[f.key,f]));
-        const keys=new Set(previous.map(f=>f.key));
-        return [...previous.map(f=>changed.get(f.key) || f), ...data.folders.filter(f=>!keys.has(f.key))];
-      });
-      if(folderName==="My Presets"){Q(rows);setCachedSlots(rows);}
-      else setGroup({name:folderName,rows});
-    }).catch(e=>{if(valid)setDirectoryError(e.message)});
-    return ()=>{valid=false};
-  },[isDirectory,folderName,groupRetry,usbPaused]);
   function directory() {
     setFolderName(folders.find(f=>f.key===currentEntry?.folder)?.name || "My Presets");K(Math.floor((currentEntry?.slot??0)/8));F("");
     M({kind:"presets"});
-    readPresets().catch(e=>setDirectoryError(e.message));
   }
   function recall(entry) {
     if (!s || !entry) return;
@@ -1507,7 +1446,7 @@ function App() {
     });
   }
   function placeModel(model, target) {
-    if (target?.col == null || pluginUnavailable(model)) return;
+    if (target?.col == null) return;
     const {row,col} = target;
     return remember("place", {row,col,...placement(model)}, () => {
       P({row,col});
@@ -1654,8 +1593,7 @@ function App() {
   const modelRow = (m) => (
     <button
       key={m.capture || m.model}
-      disabled={pluginUnavailable(m)}
-      title={pluginUnavailable(m) ? (lib.owned ? "보유 목록에 없는 플러그인" : "보유 상태 미확인") : undefined}
+      title={pluginOwnershipUnconfirmed(m) ? "사용 가능 여부 미확인" : undefined}
       className={
         "entry model " +
         (active?.model === m.model &&
@@ -1703,7 +1641,7 @@ function App() {
       {category === "Neural Capture" &&
         captures === null &&
         (captureError ? (
-          <button onClick={() => setRetry(retry + 1)}>
+          <button onClick={() => readCaptures(true)}>
             {t(captureError)} · {t("다시 읽기")}
           </button>
         ) : (
@@ -1717,20 +1655,17 @@ function App() {
     </>
   );
   // The app bundle is ready. The remaining lights follow actual request boundaries.
-  useEffect(()=>{
-    if (usbPaused || msg) setInitialLoading(false);
-  },[usbPaused,msg]);
-  const loadingStep = previewChecked ? 3 : 1;
+  const loadingStep = liveState ? (loadingPresets ? 3 : 4) : previewChecked ? 2 : 1;
   return (
     <div className="shell">
-      {initialLoading && !liveState && !usbPaused && !waitingReason && (
+      {initialLoading && !usbPaused && !waitingReason && (
         <div className="preset-loading" role="status">
           <div className="splash-chain" aria-hidden="true">
             {["pitch","overdrive","amp","cab","reverb"].map((key,i)=><div key={key} className="splash-block" style={{"--fill":(i<loadingStep?100:i>loadingStep?0:25)+"%"}}>
               <img src={icons[key]} alt=""/><img className="splash-color" src={icons[key]} alt=""/>
             </div>)}
           </div>
-          <span>{t(loadingPresets?"프리셋 목록을 읽는 중…":"프리셋을 읽는 중…")}</span>
+          <span>{t(!liveState?"프리셋을 읽는 중…":loadingPresets?"프리셋 목록을 읽는 중…":"폴더 읽는 중…")}</span>
         </div>
       )}
       <header>
@@ -1799,10 +1734,10 @@ function App() {
                   <button onClick={() => C("")}>‹　{family(category)}</button>
                   {category === "Plugins" ? (
                     <><button onClick={requestPluginRefresh} disabled={syncingPlugins || busy}>Refresh ↻</button>
-                    <small className="plugin-sync-note" role="status">{pluginNotice || "플러그인이 바뀌면 Cortex Control에서 목록을 갱신하세요."}</small>
-                    <details className="plugin-section" open>
-                      <summary>ALL PLUGINS</summary>
-                        {plugins.map((id) => (
+                    <small className="plugin-sync-note" role="status">{pluginNotice || "Refresh로 빈 프리셋에서 플러그인 전원을 검사합니다."}</small>
+                    {[["OWNED PLUGINS",plugins.filter(id=>lib.owned?.includes(String(id)))],["ALL PLUGINS",plugins.filter(id=>!lib.owned?.includes(String(id)))]].filter(([,ids])=>ids.length).map(([title,ids])=><details key={title} className="plugin-section" open>
+                      <summary>{title}</summary>
+                        {ids.map((id) => (
                           <section className="plugin-group" key={id}>
                             <button
                               className="entry product"
@@ -1822,16 +1757,10 @@ function App() {
                             )}
                           </section>
                         ))}
-                    </details></>
+                    </details>)}</>
                   ) : category === "Neural Capture" ? (
-                    <CaptureBrowser t={t}
-                      captures={captures}
-                      error={captureError}
-                      retry={() => {
-                        captureRequest.current=null;
-                        setCaptures(null);
-                        setRetry(retry + 1);
-                      }}
+                    <CaptureBrowser t={t} layout={captureLayout} captures={captures}
+                      error={captureError} retry={()=>readCaptures(true)}
                       render={modelRow}
                     />
                   ) : (
@@ -2062,7 +1991,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => H(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.7.2</span>
+        <span className="foot-version">Cortec Remote v0.8.0</span>
         <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
@@ -2075,16 +2004,23 @@ function App() {
           <Icon category={drag.category} />
         </div>
       )}
+      {syncingPlugins && <div className="shade"><section className="dialog plugin-progress" role="dialog" aria-modal="true" aria-labelledby="plugin-progress-title">
+        <h2 id="plugin-progress-title">플러그인 목록 갱신</h2>
+        <div role="status">{pluginProgress?.phase==="restore" ? "원래 프리셋과 씬으로 복귀 중…" :
+          pluginProgress?.product ? (pluginNames[pluginProgress.product] || pluginProgress.product)+" 검사 중…" : "검사 준비 중…"}</div>
+        <progress aria-label="플러그인 검사 진행률" value={pluginProgress?.completed || 0} max={pluginProgress?.total || 1}/>
+        {pluginProgress?.total>0 && <small>{pluginProgress.completed} / {pluginProgress.total}개 검사 완료</small>}
+      </section></div>}
       {refreshPrompt && <RefreshPrompt preset={refreshPrompt} choose={chooseRefresh}/>}
       </>}
       {settingsOpen && <DeviceSettings settingsLanguage={settingsLanguage} api={api} network={network} onNetwork={updateNetwork} online={!!liveState && !paused} close={()=>setSettingsOpen(false)}/>}
       {!paused && ioOpen && <IOSettings api={api} readOnly={paused} close={()=>setIOOpen(false)}/>}
       {!paused && modal && (
         <DirectoryFrame close={close}>
-          <aside><small>PRESETS</small>{directoryNames.map(name=><button key={name} aria-pressed={folderName===name} onClick={()=>{setDirectoryError("");readSelectedMyPresets.current=name==="My Presets";setFolderName(name);retryGroup(n=>n+1);K(0);F("")}}>{name}</button>)}</aside>
-          <section><div className="directory-tools"><input aria-label="프리셋 검색" placeholder="Search" value={search} onChange={e=>F(e.target.value)}/><button aria-label="Refresh Directory" title="Refresh Directory" onClick={()=>{setDirectoryError("");refreshDirectory(n=>n+1)}}>↻</button><button onClick={close} aria-label="Directory 닫기">×</button></div>
-          {directoryError && <button onClick={()=>{setDirectoryError("");if(folderName==="My Presets")directory();else retryGroup(n=>n+1)}}>{t(directoryError)} · {t("다시 읽기")}</button>}
-          {(loadingPresets || loadingGroup) && !visibleSlots.length && <p role="status">{t("프리셋 목록을 읽는 중…")}</p>}
+          <aside><small>PRESETS</small>{directoryNames.map(name=><button key={name} aria-pressed={folderName===name} onClick={()=>{setFolderName(name);K(0);F("")}}>{name}</button>)}</aside>
+          <section><div className="directory-tools"><input aria-label="프리셋 검색" placeholder="Search" value={search} onChange={e=>F(e.target.value)}/><button aria-label="Refresh Directory" title="Refresh Directory" onClick={refreshDirectory}>↻</button><button onClick={close} aria-label="Directory 닫기">×</button></div>
+          {directoryError && <button onClick={refreshDirectory}>{t(directoryError)} · {t("다시 읽기")}</button>}
+          {loadingPresets && !directoryRows.length && <p role="status">{t("프리셋 목록을 읽는 중…")}</p>}
           <div className="picker"><div className="banks">{!["Downloads","Cloud Presets"].includes(folderName) && Array.from({length:32},(_,i)=><button key={i} className={bank===i?"on":""} onClick={()=>{
             K(i);F("");requestAnimationFrame(()=>document.querySelector(`.preset-directory-view [data-bank="${i}"]`)?.scrollIntoView({block:"start"}));
           }}>{i+1}</button>)}</div>

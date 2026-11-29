@@ -6,6 +6,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Lock
 from time import perf_counter
 
 ROOT = Path(__file__).resolve().parent
@@ -180,6 +181,7 @@ def device_request(action, data):
             result = editor.request(action, data)
             if action == "live" and not DEMO and not hasattr(editor, "boot_read"):
                 start_directory_read(editor, initial=True)
+                start_directory_read(editor)
         except TimeoutError as exc:
             if action in ("device-settings","device-set","io-settings","io-set","cpu", "tuner", "global-tempo", "set-tempo", "master-volume", "master-state", "toolbar", "undo", "redo"):
                 raise ValueError("본체에서 유틸리티 응답이 지연되었습니다.") from exc
@@ -303,6 +305,11 @@ def directory_data(action, data):
     elif browse_only:
         path = cache_dir / "preset-directory.json"
         folders = json.loads(path.read_text(encoding="utf8")) if path.exists() else []
+    elif current is not None and action == "directory-index" and data.get("includeEntries"):
+        pending = USB.submit(start_directory_read, current, bool(data.get("refresh"))).result()
+        folders = pending.result()
+        if current is not editor:
+            raise ValueError("USB 연결이 변경되었습니다.")
     elif current is not None:
         early = action == "directory-index" and data.get("early")
         if early:
@@ -338,6 +345,8 @@ def directory_data(action, data):
             raise ValueError("USB 연결이 변경되었습니다.")
     else:
         raise ValueError("USB 연결을 기다리는 중입니다.")
+    if action == "directory-index" and data.get("includeEntries"):
+        return dict(folders=folders)
     if action == "directory-group":
         matching = [f for f in folders if f["name"] == data.get("name")]
         rows = [entry for f in matching for entry in f["entries"]]
@@ -346,6 +355,50 @@ def directory_data(action, data):
         return rows
     return dict(collecting=collecting, folders=[{k:f[k] for k in ("name","local","key","emptySlots") if k in f} for f in folders],
                 presets=[entry for f in folders if f["name"]=="My Presets" for entry in f.get("entries",[])])
+
+
+plugin_job_lock = Lock()
+plugin_job = {}
+
+
+def plugin_refresh(action, data):
+    from plugin_sync import probe_plugins
+
+    with plugin_job_lock:
+        if action == "plugin-refresh-status":
+            if not plugin_job or data.get("ticket") != plugin_job["ticket"]:
+                raise ValueError("검사 내역을 찾을 수 없습니다.")
+            return dict(plugin_job)
+        if plugin_job.get("phase") in ("prepare", "testing", "restore"):
+            raise ValueError("이미 플러그인을 검사하고 있습니다.")
+        if DEMO or browse_only or editor is None:
+            raise ValueError("Quad Cortex를 USB로 연결하세요.")
+        target = editor
+        ticket = secrets.token_hex(8)
+        plugin_job.clear()
+        plugin_job.update(ticket=ticket, phase="prepare", completed=0, total=0)
+        initial = dict(plugin_job)
+
+    def report(phase, completed, total, product=None):
+        with plugin_job_lock:
+            plugin_job.update(phase=phase, completed=completed, total=total, product=product)
+
+    def probe():
+        try:
+            if editor is not target:
+                raise ValueError("USB 연결이 변경되었습니다.")
+            result = probe_plugins(target, data, report)
+            save_snapshot(result, cache_dir / "controller-plugins")
+        except Exception as exc:
+            with plugin_job_lock:
+                plugin_job.update(phase="error", error=str(exc) or type(exc).__name__)
+            raise
+        with plugin_job_lock:
+            plugin_job.update(phase="done", result=result)
+        return result
+
+    future = USB.submit(probe)
+    return initial if data.get("progress") else future.result()
 
 
 def operate(action, data):
@@ -428,11 +481,8 @@ def operate(action, data):
     snapshots = cache_dir / "controller-plugins"
     if action == "plugin-import":
         return save_snapshot(data,snapshots)
-    if action == "plugin-refresh":
-        if os.name == "nt" and not DEMO:
-            return save_snapshot(read_controller(),snapshots)
-        key = USB.submit(device_request,"library",{}).result().get("deviceKey")
-        return {"deviceKey":key,"owned":load_snapshot(key,snapshots),"guide":GUIDE + " PC에서 python plugin_sync.py를 실행해 이 리모트 디바이스로 목록을 보내세요."}
+    if action in ("plugin-refresh", "plugin-refresh-status"):
+        return plugin_refresh(action, data)
     if action == "preview":
         cached = {}
         if not DEMO:
