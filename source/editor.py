@@ -161,10 +161,30 @@ def model_params(block, model, metadata):
                 pos=int(ui.get("displayPos", spec.index)),
                 toggleOn=ui.get("toggleOn"),
                 toggleOff=ui.get("toggleOff"),
+                **({"toggleStep":ui["toggleStep"]} if ui.get("toggleStep") else {}),
                 options=options,
                 steps=len(options) or spec.option_count,
             )
         )
+    visible = {p["index"] for p in params}
+    for p in params:
+        # These two catalog entries omit the index of their room switch.
+        if p["name"] in ("ROOM L LEVEL", "ROOM R LEVEL") and p.get("toggleOff") == "" and p.get("toggleStep") == "0":
+            name = "ROOM LEFT" if p["name"] == "ROOM L LEVEL" else "ROOM RIGHT"
+            control = next((c for c in params if c["name"] == name), None)
+            if control:
+                p["toggleOff"] = str(control["index"])
+        for rule in ("toggleOn", "toggleOff"):
+            for token in (p.get(rule) or "").split(","):
+                if not token.strip().isdigit():
+                    continue
+                index = int(token)
+                if index in visible or index >= len(block.params) or index >= len(model.parameters):
+                    continue
+                hidden = block.params[index]
+                p.setdefault("hiddenControls", []).append(dict(index=index, assigned=hidden.scene_mode,
+                    steps=model.parameters[index].steps, values=[
+                        v.float_value if v.HasField("float_value") else None for v in hidden.param_values]))
     if model and model.category_id in (12, 21, 32, 33):
         return sorted(params, key=lambda p: p["index"])
     return sorted(params, key=lambda p: p["pos"])

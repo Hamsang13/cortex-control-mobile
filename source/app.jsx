@@ -394,12 +394,22 @@ function BlockParameter(props) {
   return <Knob {...props} />;
 }
 function isInactive(p, params, scene) {
-  const trigger = p.toggleOn ?? p.toggleOff;
-  if (trigger == null) return false;
-  const control = params.find((x) => x.index === Number(trigger));
-  if (!control) return false;
-  const on = control.values[control.assigned ? scene : 0] >= 0.5;
-  return p.toggleOn != null ? !on : on;
+  const indices = raw => String(raw ?? "").split(",").map(v=>v.trim())
+    .filter(v=>/^\d+$/.test(v)).map(Number);
+  const steps = indices(p.toggleStep);
+  function fails(index, expected) {
+    const control = params.find(x=>x.index===index) || p.hiddenControls?.find(x=>x.index===index);
+    const value = control?.values[control.assigned ? scene : 0];
+    if (value == null) return false;
+    const count = control.options?.length || control.steps;
+    // With mixed conditions the step mask belongs to the selector, while
+    // the accompanying binary link switch still uses its own on/off value.
+    const match = steps.length && (expected || !indices(p.toggleOn).length)
+      ? steps.includes(Math.round(value * (count - 1))) : value >= 0.5;
+    return match !== expected;
+  }
+  return indices(p.toggleOn).some(index=>fails(index,true)) ||
+    indices(p.toggleOff).some(index=>fails(index,false));
 }
 const gigColors = [
   "#ff2727",
@@ -1914,7 +1924,7 @@ function App() {
                 setPoints={points=>queueEditorEdit("split",points)}
                 assign={p=>queueEditorEdit("route-assign",{index:p.index})}/>}
               {active && (!gig || paramsOpen) && (active.params.some(p=>p.index===1 && p.textOptions) && active.params.some(p=>p.index===9 && p.textOptions) ?
-                <CabinetPanel menu={editorMenu} key={[s.identity,active.row,active.col,active.model,s.scene,usbPaused].join("-")} block={active} scene={s.scene}
+                <CabinetPanel isInactive={isInactive} menu={editorMenu} key={[s.identity,active.row,active.col,active.model,s.scene,usbPaused].join("-")} block={active} scene={s.scene}
                   readOnly={paused} previewCabinet={usbPaused ? previewCabinet : null} commit={writeKnob} Parameter={BlockParameter}
                   assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}
                   powerButton={powerButton}/> : (
@@ -1991,7 +2001,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => H(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.8.0</span>
+        <span className="foot-version">Cortec Remote v0.8.1</span>
         <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
@@ -2081,7 +2091,7 @@ function RoutePanel({route,state,open,paused,commit,assign,setPoints}){
   const type=Math.round((current(params.find(p=>p.name==="TYPE"))??0)*2);
   const gate=params.find(p=>p.name==="BYPASS");
   const split=state.splits.find(v=>v.row===row);
-  const inactive=p=> (pair && !(split?.[part]>=0)) || (part==="start" && (
+  const inactive=p=> isInactive(p,params,state.scene) || (pair && !(split?.[part]>=0)) || (part==="start" && (
     (p.name==="BALANCE" && type!==0) || (["LEVEL TO A","LEVEL TO B"].includes(p.name) && type!==1) ||
     (["FREQUENCY","MODE"].includes(p.name) && type!==2)));
   return <section className={"panel "+(pair?"branch-panel":"port-panel")} style={{"--c":pair?(part==="start"?"#168bea":"#eb1e9d"):"#ddd"}}>
