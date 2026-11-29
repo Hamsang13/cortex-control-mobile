@@ -330,30 +330,96 @@ class PresetSlotIndex:
                 self.folders.pop(key, None)
 
 
-class StartupDirectory:
-    """Keep the File replies from the connect handshake until the first scan."""
+class StartupData:
+    """Keep the handshake payloads for the first editor on this connection."""
     def __init__(self, qc, setlists):
         from pyquadcortex.client import pa
 
-        self.inbox = SimpleQueue()
-        self.deadline = clock_seconds() + 12
-        self.capture_key = qc.CAPTURES_LIBRARY
-        self.required = {str(setlists.USER).rstrip("/"), str(setlists.FACTORY).rstrip("/"), self.capture_key}
-        self.seen = set()
-        self.entry = (pa.FileMessage, lambda m: bool(m.folder.key), self)
-        self.slot_index = PresetSlotIndex()
+        self.qc = qc
+        self.started_at = clock_seconds()
+        self.model = None
+        self.preset = None
+        self.preset_at = 0
+        self.preset_ready = Event()
+        self.folders = {}
+        self.capture_received = Event()
+        self.keys = (str(setlists.USER), qc.CAPTURES_LIBRARY)
+        self.entries = [
+            (pa.ModelRepoMessage, lambda m: bool(m.model_repo_payload), self),
+            (pa.RecallPresetMessage, lambda m: bool(m.preset.chains), self),
+            (pa.FileMessage, lambda m: m.folder.key in self.keys, self),
+        ]
         with qc._t._lock:
-            qc._t._collectors.extend([
-                self.entry, (pa.FileMessage, lambda m: m.type == 0, self.slot_index),
-            ])
+            qc._t._collectors.extend(self.entries)
 
-    def append(self, message):
-        if clock_seconds() <= self.deadline:
-            self.inbox.put(message)
-            folder = message.folder
-            key = folder.key.rstrip("/")
-            if key in self.required and (len(folder.files) == 256 or key == self.capture_key):
-                self.seen.add(key)
+    def append(self, msg):
+        from pyquadcortex.client import pa
+        if isinstance(msg, pa.ModelRepoMessage):
+            self.model = msg.model_repo_payload
+        elif isinstance(msg, pa.RecallPresetMessage):
+            self.preset = msg.preset
+            self.preset_at = clock_seconds()
+            self.preset_ready.set()
+        else:
+            self.folders[msg.folder.key] = msg
+            if msg.folder.key == self.keys[1]:
+                self.capture_received.set()
+
+    def detach(self):
+        with self.qc._t._lock:
+            for entry in self.entries:
+                self.qc._t._collectors.remove(entry)
+
+    def read_folder(self, kind, key):
+        from pyquadcortex.client import pa
+        msg = pa.FileMessage(action=pa.MessageAction.READ, type=kind)
+        msg.folder.key = key
+        self.qc._t.send(msg)
+
+
+def connect_editor(api):
+    from pyquadcortex.client import QuadCortex, pa
+    from pyquadcortex.session import open_device
+    from pyquadcortex.transport import Transport
+    class EditorTransport(Transport):
+        # Scope the two targeted subscriptions to the handshake. Explicit later
+        # directory reads must still enumerate newly created or renamed folders.
+        starting = True
+
+        def send(self, msg):
+            if self.starting and isinstance(msg, pa.FileMessage) and msg.action == pa.MessageAction.READ:
+                for kind, key in ((0, str(api.Setlist.USER)), (2, QuadCortex.CAPTURES_LIBRARY)):
+                    request = pa.FileMessage(action=pa.MessageAction.READ, type=kind)
+                    request.folder.key = key
+                    super().send(request)
+                return
+            return super().send(msg)
+
+    device = open_device()
+    transport = EditorTransport(device)
+    qc = QuadCortex(transport, _owned_resources=[device.close, transport.stop])
+    try:
+        transport.start()
+        deadline = clock_seconds() + 30
+        while True:
+            startup = StartupData(qc, api.Setlist)
+            try:
+                qc._hello()
+                break
+            except TimeoutError:
+                startup.detach()
+                if clock_seconds() >= deadline:
+                    raise
+        qc._owned.append(qc.disconnect)
+        transport.starting = False
+        # A new response can interrupt a multi-report capture list on this link.
+        # Let the handshake transfer finish before subscribing to live meters.
+        startup.capture_received.wait(1)
+        qc.startup_directory = startup
+        return qc
+    except BaseException:
+        qc.close()
+        raise
 
 
 class Editor:
@@ -363,7 +429,7 @@ class Editor:
         self.api, self.qc = api, qc
         # The public catalog omits the display curve, option labels and visibility.
         # Read the unit's repository once for both the UI and the library.
-        payload = qc._fetch_model_repo()
+        payload = (startup_directory.model if startup_directory else None) or qc._fetch_model_repo()
         root = ET.fromstring(_extract_xml(payload))
         expand_cabinet_models(root)
         qc._catalog = parse_model_repo(ET.tostring(root, encoding="utf-8"))
@@ -380,12 +446,12 @@ class Editor:
         self.slots_valid_until = 0
         from pyquadcortex.client import pa
         self.startup_directory = startup_directory
-        if startup_directory is None:
-            self.slot_index = PresetSlotIndex()
-            with qc._t._lock:
-                qc._t._collectors.append((pa.FileMessage, lambda m: m.type == 0, self.slot_index))
-        else:
-            self.slot_index = startup_directory.slot_index
+        self.slot_index = PresetSlotIndex()
+        with qc._t._lock:
+            qc._t._collectors.append((pa.FileMessage, lambda m: m.type == 0, self.slot_index))
+        self.folder_index = None
+        self.directory_folders = {}
+        self.groups_ready = Event()
         self.capture_lock = Lock()
         self.capture_rows = None
         self.capture_entries = {}
@@ -420,7 +486,6 @@ class Editor:
         return self.view()
 
     def view(self):
-        self.read_device_identity()
         return dict(
             deviceName=self.device_name,
             **self.grid,
@@ -444,7 +509,7 @@ class Editor:
             return rows
 
     def _capture_rows(self, folder):
-        entries = [e for e in folder.files if e.name] if folder is not None and folder.files else self.qc.captures()
+        entries = [e for e in folder.files if e.name] if folder is not None else self.qc.captures()
         self.capture_entries = {e.key: e for e in entries}
         return [
             dict(
@@ -576,61 +641,87 @@ class Editor:
             outputs={int(v): v.name for v in self.api.Output},
         )
 
-    def scan_directory(self, on_user_ready=None):
+    def preset_folder(self, f):
+        key = f.key.rstrip("/")
+        factory = key == str(self.api.Setlist.FACTORY).rstrip("/")
+        if f.is_plugin or not (factory or key.startswith("/media/p4/Presets/") or f.is_downloads or f.is_cloud):
+            return None
+        group = "Factory Presets" if factory else "Downloads" if f.is_downloads else "Cloud Presets" if f.is_cloud else f.name
+        entries = [dict(slot=x.index,name=x.name,author=x.author,instrument=x.instrument,folder=key) for x in f.files if x.name]
+        empty_slots = [x.index for x in f.files if x.HasField("index") and not x.name and 0 <= x.index < 256] if not (f.is_downloads or f.is_cloud) else []
+        return dict(key=key, name=group, entries=entries, emptySlots=empty_slots,
+                    local=factory or key.startswith("/media/p4/Presets/"))
+
+    def read_preset_folder(self, key):
+        from pyquadcortex.client import pa
+        msg = pa.FileMessage(action=pa.MessageAction.READ, type=0)
+        msg.folder.key = key
+        reply = self.qc._t.await_broadcast(pa.FileMessage, lambda: self.qc._t.send(msg),
+                    match=lambda m: m.type == 0 and m.folder.key.rstrip("/") == key, timeout=5)
+        folder = self.preset_folder(reply.folder)
+        if folder is None:
+            raise ValueError("프리셋 폴더 정보를 확인할 수 없습니다.")
+        self.directory_folders = {**self.directory_folders, key:folder}
+        return folder
+
+    def scan_directory(self, on_user_ready=None, initial=False):
         from pyquadcortex.client import pa
 
         transport = self.qc._t
-        api = self.api
-        user_key = str(api.Setlist.USER).rstrip("/")
-        startup, self.startup_directory = self.startup_directory, None
-        reuse = (startup is not None and clock_seconds() <= startup.deadline
-                 and startup.required.issubset(startup.seen))
-        if reuse:
-            inbox, entry = startup.inbox, startup.entry
-        else:
-            inbox = SimpleQueue()
-            class Inbox:
-                append = staticmethod(inbox.put)
-            entry = (pa.FileMessage, lambda m: bool(m.folder.key), Inbox())
-            with transport._lock:
-                if startup is not None:
-                    transport._collectors.remove(startup.entry)
-                transport._collectors.append(entry)
+        user_key = str(self.api.Setlist.USER).rstrip("/")
+        inbox = SimpleQueue()
+        class Inbox:
+            append = staticmethod(inbox.put)
+        entry = (pa.FileMessage, lambda m: bool(m.folder.key), Inbox())
+        with transport._lock:
+            transport._collectors.append(entry)
         folders = {}
         capture_folders = {}
         try:
-            if reuse:
-                deadline = startup.deadline
+            if initial:
+                startup = self.startup_directory
+                for kind, key in zip((0, 2), startup.keys):
+                    cached = startup.folders.get(key) if clock_seconds()-startup.started_at < 15 else None
+                    if cached is None:
+                        startup.read_folder(kind, key)
+                    else:
+                        inbox.put(cached)
+                        if kind == 0 and key not in self.slot_index.folders:
+                            self.slot_index.append(cached)
+                startup.detach()
+                self.startup_directory = None
             else:
                 transport.send(pa.FileMessage(action=pa.MessageAction.READ))
-                deadline = clock_seconds() + 12
+            deadline = clock_seconds() + 12
             while True:
+                if initial and user_key in folders and self.qc.CAPTURES_LIBRARY in capture_folders:
+                    break
                 try:
                     message = inbox.get(timeout=max(0, deadline-clock_seconds()))
                 except Empty:
                     break
                 f = message.folder
+                if not initial and user_key in folders and (f.is_plugin or message.type != 0):
+                    self.groups_ready.set()
                 if f.key == self.qc.CAPTURES_LIBRARY or f.parent_key or f.is_downloads:
                     previous = capture_folders.get(f.key)
                     if previous is None or len(f.files) >= len(previous.files):
                         capture_folders[f.key] = f
-                        if self.capture_root is not None or (f.key == self.qc.CAPTURES_LIBRARY and f.files):
+                        if self.capture_root is not None or f.key == self.qc.CAPTURES_LIBRARY:
                             self.capture_folders = dict(capture_folders)
-                        if f.key == self.qc.CAPTURES_LIBRARY and f.files:
+                        if f.key == self.qc.CAPTURES_LIBRARY:
                             self.capture_root = f
                             self.capture_ready.set()
                 if message.type != 0:
                     continue
-                key = f.key.rstrip("/")
-                factory = key == str(api.Setlist.FACTORY).rstrip("/")
-                if f.is_plugin or not (factory or key.startswith("/media/p4/Presets/") or f.is_downloads or f.is_cloud):
+                folder = self.preset_folder(f)
+                if folder is None:
                     continue
-                group = "Factory Presets" if factory else "Downloads" if f.is_downloads else "Cloud Presets" if f.is_cloud else f.name
-                entries = [dict(slot=x.index,name=x.name,author=x.author,instrument=x.instrument,folder=key) for x in f.files if x.name]
-                empty_slots = [x.index for x in f.files if x.HasField("index") and not x.name and 0 <= x.index < 256] if not (f.is_downloads or f.is_cloud) else []
+                key = folder["key"]
+                entries, empty_slots = folder["entries"], folder["emptySlots"]
                 if key not in folders or len(entries)+len(empty_slots)>len(folders[key]["entries"])+len(folders[key]["emptySlots"]) or (on_user_ready and key == user_key and len(f.files)):
                     folders = dict(folders)
-                    folders[key] = dict(key=key,name=group,entries=entries,emptySlots=empty_slots,local=factory or key.startswith("/media/p4/Presets/"))
+                    folders[key] = folder
                     self.directory_folders = folders
                     if key == user_key and len(f.files):
                         self.slots = {p["slot"]: p["name"] for p in entries}
@@ -639,10 +730,12 @@ class Editor:
                             on_user_ready()
                             on_user_ready = None
         finally:
+            if not initial:
+                self.groups_ready.set()
             self.capture_ready.set()
             with transport._lock:
                 transport._collectors.remove(entry)
-        if self.qc.CAPTURES_LIBRARY in capture_folders and capture_folders[self.qc.CAPTURES_LIBRARY].files:
+        if self.qc.CAPTURES_LIBRARY in capture_folders:
             self.capture_folders = capture_folders
         if user_key not in folders:
             raise ValueError("본체 세트리스트 응답이 지연되었습니다. 다시 열어 주세요.")
@@ -688,6 +781,15 @@ class Editor:
         if action in ("cpu", "tuner", "global-tempo", "set-tempo"):
             return utility_request(self, action, d)
         if action == "live":
+            startup = self.startup_directory
+            if (self.grid is None and startup and startup.preset_ready.wait(1.5)
+                    and clock_seconds()-startup.preset_at < 2.5):
+                first = self.snapshot(startup.preset)
+                if first["dirty"]:
+                    return self.snapshot()  # Include edits made after the handshake push.
+                return first
+            if self.grid is not None:
+                self.read_device_identity()
             cached = getattr(self, "live_poll", None)
             if d.get("known") and cached and clock_seconds() - cached[0] < .12:
                 state = cached[1]

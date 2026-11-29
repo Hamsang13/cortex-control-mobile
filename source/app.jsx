@@ -1322,16 +1322,6 @@ function App() {
         setFolders(data.folders);
         Q(entries);
         setCachedSlots(entries);
-        if (data.collecting) {
-          api("directory-index",{}).then(complete => {
-            if (presetRequest.current === request) setFolders(complete.folders);
-          }).catch(error => {
-            if (presetRequest.current === request) {
-              presetRequest.current = null;
-              setDirectoryError(error.message);
-            }
-          });
-        }
       }
       return entries;
     }).catch(error => {
@@ -1360,6 +1350,29 @@ function App() {
   const [group,setGroup]=useState(null),[groupRetry,retryGroup]=useState(0);
   const directoryNames=[...new Set(["Downloads","Cloud Presets","Factory Presets","My Presets",...folders.map(f=>f.name)])];
   const isDirectory=modal?.kind==="presets";
+  const [directoryRefresh, refreshDirectory] = useState(0);
+  const lastDirectoryRefresh = useRef(0);
+  const readSelectedMyPresets = useRef(false);
+  useEffect(() => {
+    if (!isDirectory) return;
+    let valid = true;
+    const refresh = lastDirectoryRefresh.current !== directoryRefresh;
+    lastDirectoryRefresh.current = directoryRefresh;
+    readPresets().then(() => api("directory-index", {groups:true,refresh})).then(async data => {
+      if (!valid) return;
+      setFolders(data.folders);
+      const complete = data.collecting ? await api("directory-index", {finishDiscovery:true}) : data;
+      if (!valid) return;
+      setFolders(complete.folders);
+      if (refresh) {
+        Q(complete.presets);
+        setCachedSlots(complete.presets);
+        setFolderName(name => complete.folders.some(f=>f.name===name) ? name : "My Presets");
+        retryGroup(n=>n+1);
+      }
+    }).catch(e => { if (valid) setDirectoryError(e.message); });
+    return () => { valid = false; };
+  }, [isDirectory, usbPaused, directoryRefresh]);
   const visibleSlots=folderName==="My Presets" ? slots : group?.name===folderName ? group.rows : [];
   const loadingGroup=folderName!=="My Presets" && group?.name!==folderName && !directoryError;
   const directoryRows = React.useMemo(()=>{
@@ -1372,11 +1385,21 @@ function App() {
   const [recalled,setRecalled]=useState(null);
   const currentEntry=recalled && s && recalled.identity===s.identity ? recalled : directorySlots.find(x=>x.name===s?.name);
   useEffect(()=>{
-    if(!isDirectory || folderName==="My Presets")return;
+    if(!isDirectory){readSelectedMyPresets.current=false;return;}
+    if(folderName==="My Presets" && !readSelectedMyPresets.current)return;
+    readSelectedMyPresets.current=false;
     let valid=true;
     setDirectoryError("");setGroup(null);
-    readPresets().then(()=>api("directory-group",{name:folderName})).then(rows=>{
-      if(valid)setGroup({name:folderName,rows});
+    readPresets().then(()=>api("directory-group",{name:folderName,includeSlots:true})).then(data=>{
+      if(!valid)return;
+      const rows = Array.isArray(data) ? data : data.rows;
+      if(data.folders?.length)setFolders(previous=>{
+        const changed=new Map(data.folders.map(f=>[f.key,f]));
+        const keys=new Set(previous.map(f=>f.key));
+        return [...previous.map(f=>changed.get(f.key) || f), ...data.folders.filter(f=>!keys.has(f.key))];
+      });
+      if(folderName==="My Presets"){Q(rows);setCachedSlots(rows);}
+      else setGroup({name:folderName,rows});
     }).catch(e=>{if(valid)setDirectoryError(e.message)});
     return ()=>{valid=false};
   },[isDirectory,folderName,groupRetry,usbPaused]);
@@ -2039,7 +2062,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => H(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.7.1</span>
+        <span className="foot-version">Cortec Remote v0.7.2</span>
         <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
@@ -2058,8 +2081,8 @@ function App() {
       {!paused && ioOpen && <IOSettings api={api} readOnly={paused} close={()=>setIOOpen(false)}/>}
       {!paused && modal && (
         <DirectoryFrame close={close}>
-          <aside><small>PRESETS</small>{directoryNames.map(name=><button key={name} aria-pressed={folderName===name} onClick={()=>{setDirectoryError("");setFolderName(name);K(0);F("")}}>{name}</button>)}</aside>
-          <section><div className="directory-tools"><input aria-label="프리셋 검색" placeholder="Search" value={search} onChange={e=>F(e.target.value)}/><button onClick={close} aria-label="Directory 닫기">×</button></div>
+          <aside><small>PRESETS</small>{directoryNames.map(name=><button key={name} aria-pressed={folderName===name} onClick={()=>{setDirectoryError("");readSelectedMyPresets.current=name==="My Presets";setFolderName(name);retryGroup(n=>n+1);K(0);F("")}}>{name}</button>)}</aside>
+          <section><div className="directory-tools"><input aria-label="프리셋 검색" placeholder="Search" value={search} onChange={e=>F(e.target.value)}/><button aria-label="Refresh Directory" title="Refresh Directory" onClick={()=>{setDirectoryError("");refreshDirectory(n=>n+1)}}>↻</button><button onClick={close} aria-label="Directory 닫기">×</button></div>
           {directoryError && <button onClick={()=>{setDirectoryError("");if(folderName==="My Presets")directory();else retryGroup(n=>n+1)}}>{t(directoryError)} · {t("다시 읽기")}</button>}
           {(loadingPresets || loadingGroup) && !visibleSlots.length && <p role="status">{t("프리셋 목록을 읽는 중…")}</p>}
           <div className="picker"><div className="banks">{!["Downloads","Cloud Presets"].includes(folderName) && Array.from({length:32},(_,i)=><button key={i} className={bank===i?"on":""} onClick={()=>{

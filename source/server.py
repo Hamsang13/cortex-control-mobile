@@ -21,7 +21,7 @@ tuner_meter = None
 live_meters = None
 DEMO = "--demo" in sys.argv
 from plugin_sync import GUIDE, load_snapshot, read_controller, save_snapshot
-from editor import Editor, StartupDirectory
+from editor import Editor, connect_editor
 from demo import Demo
 
 editor = Demo() if DEMO else None
@@ -101,9 +101,8 @@ def ensure_usb_session():
             pass
     if connection is None:
         from pitch import LiveMeterFrames, TunerMeter, subscribe_gate_meters
-        connection = api.connect()
+        connection = connect_editor(api)
         try:
-            connection.startup_directory = StartupDirectory(connection, api.Setlist)
             live_meters = LiveMeterFrames(connection)
             tuner_meter = TunerMeter(connection)
             subscribe_gate_meters(connection, True)
@@ -179,8 +178,8 @@ def device_request(action, data):
                 raise ValueError("모델 정보를 기다리고 있습니다.") from exc
         try:
             result = editor.request(action, data)
-            if action == "live" and not DEMO and not hasattr(editor, "directory_read"):
-                start_directory_read(editor)
+            if action == "live" and not DEMO and not hasattr(editor, "boot_read"):
+                start_directory_read(editor, initial=True)
         except TimeoutError as exc:
             if action in ("device-settings","device-set","io-settings","io-set","cpu", "tuner", "global-tempo", "set-tempo", "master-volume", "master-state", "toolbar", "undo", "redo"):
                 raise ValueError("본체에서 유틸리티 응답이 지연되었습니다.") from exc
@@ -241,31 +240,59 @@ def renew_meters(frames):
         subscribe_gate_meters(connection, True)
 
 
-def start_directory_read(current, refresh=False):
-    pending = getattr(current, "directory_read", None)
+def start_directory_read(current, refresh=False, initial=False):
+    attr = "boot_read" if initial else "directory_read"
+    pending = getattr(current, attr, None)
     if pending is None or (pending.done() and (refresh or pending.exception() is not None)):
-        current.capture_ready.clear()
-        current.capture_root = None
-        current.capture_folders = None
-        current.capture_details = None
-        ready = current.directory_ready = Future()
+        ready = Future()
+        if not initial:
+            current.groups_ready.clear()
+        if initial:
+            current.directory_ready = ready
         def scan():
             try:
-                folders = current.scan_directory(lambda: ready.set_result(None))
+                if refresh:
+                    current.capture_details = None
+                folders = current.scan_directory(lambda: ready.set_result(None),
+                                                 initial=initial and current.startup_directory is not None)
             except Exception as exc:
                 current.capture_ready.set()
+                if not initial:
+                    current.groups_ready.set()
                 if not ready.done():
                     ready.set_exception(exc)
                 raise
             if not ready.done():
                 ready.set_result(None)
             if current is editor:
-                store_library("preset-directory", folders)
+                if not initial:
+                    store_library("preset-directory", folders)
+                    index = [{k:f[k] for k in ("key","name","local")} for f in folders]
+                    if current.device_key:
+                        store_library("setlists-" + current.device_key, index)
+                    current.folder_index = index
                 if current.capture_root is not None:
                     store_library("captures", current.captures())
             return folders
-        current.directory_read = DIRECTORY.submit(scan)
-    return current.directory_read
+        pending = DIRECTORY.submit(scan)
+        setattr(current, attr, pending)
+    return pending
+
+
+def known_folders(current):
+    if current is not editor:
+        raise ValueError("USB 연결이 변경되었습니다.")
+    if current.folder_index is None:
+        current.read_device_identity()
+        if current.device_key:
+            try:
+                index = json.loads((cache_dir / ("setlists-" + current.device_key + ".json")).read_bytes())
+                if isinstance(index,list) and index and all(isinstance(f,dict) and
+                        isinstance(f.get("key"),str) and isinstance(f.get("name"),str) for f in index):
+                    current.folder_index = index
+            except (OSError, ValueError):
+                pass
+    return current.folder_index
 
 
 def directory_data(action, data):
@@ -277,24 +304,48 @@ def directory_data(action, data):
         path = cache_dir / "preset-directory.json"
         folders = json.loads(path.read_text(encoding="utf8")) if path.exists() else []
     elif current is not None:
-        pending = getattr(current, "directory_read", None)
-        if pending is None or (pending.done() and pending.exception() is not None):
-            pending = USB.submit(start_directory_read, current).result()
-        if action == "directory-index" and data.get("early"):
+        early = action == "directory-index" and data.get("early")
+        if early:
+            USB.submit(start_directory_read, current, initial=True).result()
             current.directory_ready.result()
-        elif action != "directory-group" or not any(
-                f["name"] == data.get("name") for f in getattr(current, "directory_folders", {}).values()):
-            pending.result()
+            folders = list(current.directory_folders.values())
+        else:
+            if data.get("finishDiscovery") and getattr(current,"directory_read",None):
+                current.directory_read.result()
+            index = current.folder_index
+            if action == "directory-group" and data.get("name") == "My Presets":
+                index = [dict(name="My Presets", key=str(current.api.Setlist.USER))]
+            if index is None:
+                index = USB.submit(known_folders, current).result()
+            refresh = bool(data.get("refresh")) and action == "directory-index"
+            if index is None or refresh:
+                pending = USB.submit(start_directory_read, current, refresh).result()
+                if data.get("groups"):
+                    current.groups_ready.wait()
+                    collecting = not pending.done()
+                if not collecting:
+                    pending.result()
+                index = list(current.directory_folders.values())
+            if action == "directory-group":
+                def read_group():
+                    if current is not editor:
+                        raise ValueError("USB 연결이 변경되었습니다.")
+                    return [current.read_preset_folder(f["key"]) for f in index if f["name"] == data.get("name")]
+                folders = USB.submit(read_group).result()
+            else:
+                folders = [{**f, **current.directory_folders.get(f["key"], {})} for f in index]
         if current is not editor:
             raise ValueError("USB 연결이 변경되었습니다.")
-        collecting = not pending.done()
-        folders = list(current.directory_folders.values())
     else:
         raise ValueError("USB 연결을 기다리는 중입니다.")
     if action == "directory-group":
-        return [entry for f in folders if f["name"] == data.get("name") for entry in f["entries"]]
+        matching = [f for f in folders if f["name"] == data.get("name")]
+        rows = [entry for f in matching for entry in f["entries"]]
+        if data.get("includeSlots"):
+            return dict(rows=rows, folders=[{k:f[k] for k in ("key","name","local","emptySlots") if k in f} for f in matching])
+        return rows
     return dict(collecting=collecting, folders=[{k:f[k] for k in ("name","local","key","emptySlots") if k in f} for f in folders],
-                presets=[entry for f in folders if f["name"]=="My Presets" for entry in f["entries"]])
+                presets=[entry for f in folders if f["name"]=="My Presets" for entry in f.get("entries",[])])
 
 
 def operate(action, data):
@@ -302,10 +353,9 @@ def operate(action, data):
         current = editor
         if current is None:
             raise ValueError("USB 연결을 기다리는 중입니다.")
-        scan = getattr(current, "directory_read", None)
-        if scan is None or data.get("refresh") or (scan.done() and scan.exception()):
-            scan = USB.submit(start_directory_read, current, bool(data.get("refresh"))).result()
         if action == "captures":
+            if not hasattr(current, "boot_read"):
+                USB.submit(start_directory_read, current, initial=True).result()
             current.capture_ready.wait()
             if current is not editor:
                 raise ValueError("USB 연결이 변경되었습니다.")
@@ -320,7 +370,8 @@ def operate(action, data):
                 raise ValueError("USB 연결이 변경되었습니다.")
             return result
         else:
-            if data.get("early"):
+            scan = USB.submit(start_directory_read, current, bool(data.get("refresh"))).result()
+            if data.get("early") and not data.get("refresh"):
                 current.capture_ready.wait()
                 if current is editor and current.capture_folders:
                     return current.read_capture_layout(details=False)
