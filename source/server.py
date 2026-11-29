@@ -21,7 +21,7 @@ tuner_meter = None
 live_meters = None
 DEMO = "--demo" in sys.argv
 from plugin_sync import GUIDE, load_snapshot, read_controller, save_snapshot
-from editor import Editor
+from editor import Editor, StartupDirectory
 from demo import Demo
 
 editor = Demo() if DEMO else None
@@ -103,6 +103,7 @@ def ensure_usb_session():
         from pitch import LiveMeterFrames, TunerMeter, subscribe_gate_meters
         connection = api.connect()
         try:
+            connection.startup_directory = StartupDirectory(connection, api.Setlist)
             live_meters = LiveMeterFrames(connection)
             tuner_meter = TunerMeter(connection)
             subscribe_gate_meters(connection, True)
@@ -171,7 +172,8 @@ def device_request(action, data):
         if editor is None:
             ensure_usb_session()
             try:
-                editor = Editor(api, connection)
+                editor = Editor(api, connection, connection.startup_directory)
+                connection.startup_directory = None
             except TimeoutError as exc:
                 # A model catalog timeout must not tear down a healthy meter session.
                 raise ValueError("모델 정보를 기다리고 있습니다.") from exc
@@ -239,14 +241,19 @@ def renew_meters(frames):
         subscribe_gate_meters(connection, True)
 
 
-def start_directory_read(current):
+def start_directory_read(current, refresh=False):
     pending = getattr(current, "directory_read", None)
-    if pending is None or (pending.done() and pending.exception() is not None):
+    if pending is None or (pending.done() and (refresh or pending.exception() is not None)):
+        current.capture_ready.clear()
+        current.capture_root = None
+        current.capture_folders = None
+        current.capture_details = None
         ready = current.directory_ready = Future()
         def scan():
             try:
                 folders = current.scan_directory(lambda: ready.set_result(None))
             except Exception as exc:
+                current.capture_ready.set()
                 if not ready.done():
                     ready.set_exception(exc)
                 raise
@@ -254,6 +261,8 @@ def start_directory_read(current):
                 ready.set_result(None)
             if current is editor:
                 store_library("preset-directory", folders)
+                if current.capture_root is not None:
+                    store_library("captures", current.captures())
             return folders
         current.directory_read = DIRECTORY.submit(scan)
     return current.directory_read
@@ -289,6 +298,55 @@ def directory_data(action, data):
 
 
 def operate(action, data):
+    if action in ("captures", "capture-layout") and not (DEMO or browse_only):
+        current = editor
+        if current is None:
+            raise ValueError("USB 연결을 기다리는 중입니다.")
+        scan = getattr(current, "directory_read", None)
+        if scan is None or data.get("refresh") or (scan.done() and scan.exception()):
+            scan = USB.submit(start_directory_read, current, bool(data.get("refresh"))).result()
+        if action == "captures":
+            current.capture_ready.wait()
+            if current is not editor:
+                raise ValueError("USB 연결이 변경되었습니다.")
+            if current.capture_root is None and data.get("preload"):
+                return None
+            if current.capture_root is not None:
+                result = current.captures()
+            else:
+                # Fallback HID listing also stays off the interactive USB queue.
+                result = DIRECTORY.submit(current.captures).result()
+            if current is not editor:
+                raise ValueError("USB 연결이 변경되었습니다.")
+            return result
+        else:
+            if data.get("early"):
+                current.capture_ready.wait()
+                if current is editor and current.capture_folders:
+                    return current.read_capture_layout(details=False)
+            try:
+                scan.result()
+            except ValueError:
+                if not current.capture_folders:
+                    raise
+            if current is not editor:
+                raise ValueError("USB 연결이 변경되었습니다.")
+            if data.get("early"):
+                return current.read_capture_layout(details=False)
+            def details():
+                if current.capture_details is None:
+                    result = current.read_capture_layout()
+                    if current is editor:
+                        store_library("capture-layout", result)
+                        current.capture_details = result
+                    return result
+                return current.capture_details
+            result = DIRECTORY.submit(details).result()
+            if current is not editor:
+                raise ValueError("USB 연결이 변경되었습니다.")
+            return result
+    if action == "captures" and data.get("preload") and (DEMO or browse_only):
+        return None
     if action == "io-settings" and data.get("preview"):
         from io_settings import io_defaults
         return io_defaults()

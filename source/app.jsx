@@ -533,9 +533,12 @@ function CaptureBrowser({ t, captures, error, retry, render }) {
   useEffect(() => {
     let valid = true;
     setLayoutError("");
-    api("capture-layout", attempt ? { refresh: true } : {})
+    api("capture-layout", {early:true,refresh:attempt>0})
       .then((v) => {
-        if (valid) setLayout(v);
+        if (!valid) return;
+        setLayout(v);
+        if(attempt)retry();
+        return api("capture-layout").then(full=>{if(valid)setLayout(full)});
       })
       .catch((e) => {
         if (valid) setLayoutError(e.message);
@@ -699,7 +702,6 @@ function CaptureBrowser({ t, captures, error, retry, render }) {
         <button
           onClick={() => {
             reload(attempt + 1);
-            retry();
           }}
         >
           {t("본체 목록 다시 읽기")}
@@ -713,7 +715,7 @@ function CaptureBrowser({ t, captures, error, retry, render }) {
       {tab === "Library" || (!current && (query || type || version)) ? (
         results
       ) : !layout ? (
-        <small>{t("폴더 읽는 중…")}</small>
+        <><small>{t("폴더 읽는 중…")}</small>{results}</>
       ) : current && current.parent !== "local_nc_root" ? (
         <>
           <button
@@ -968,7 +970,7 @@ function App() {
   function waitForDevice(reason) {
     setWaitingReason(reason);
     if(mode.current!=="waiting"){
-      latest.current=null;S(null);Q([]);P(null);M(null);D(null);J(null);
+      latest.current=null;S(null);setCaptures(null);Q([]);P(null);M(null);D(null);J(null);
       setIOOpen(false);setOverlay(false);setRefreshPrompt(null);setLibraryOpen(false);
       pointer.current=null;mode.current="waiting";
     }
@@ -1090,6 +1092,7 @@ function App() {
         return;
       }
       setPaused(false);
+      setInitialLoading(false);
       mode.current = "live";
       const next = reply.unchanged
         ? { ...prevState, deviceName: reply.deviceName, scene: reply.scene, dirty: reply.dirty }
@@ -1139,13 +1142,23 @@ function App() {
   useEffect(() => {
     setFilter("");
   }, [category]);
+  const wantsCaptures = category === "Neural Capture";
+  const captureRequest = useRef(null);
   useEffect(() => {
-    if (category !== "Neural Capture" || captures !== null) return;
+    if (paused || bluetoothMode) return;
+    const request = api("captures",{preload:true}).catch(()=>null);
+    captureRequest.current=request;
+    let valid=true;
+    request.then(rows=>{if(valid && Array.isArray(rows))setCaptures(rows)});
+    return ()=>{valid=false;captureRequest.current=null};
+  },[paused]);
+  useEffect(() => {
+    if (!wantsCaptures || captures !== null) return;
     let valid = true;
     setCaptureError("");
-    api("captures")
+    Promise.resolve(captureRequest.current).then(rows=>rows || (valid ? api("captures") : null))
       .then((v) => {
-        if (valid) setCaptures(v);
+        if (valid && Array.isArray(v)) setCaptures(v);
       })
       .catch((e) => {
         if (valid) setCaptureError(e.message);
@@ -1153,7 +1166,7 @@ function App() {
     return () => {
       valid = false;
     };
-  }, [category, captures, retry, paused]);
+  }, [wantsCaptures, captures, retry, paused]);
   async function toggleUsb() {
     if (lock.current) return;
     let release;
@@ -1300,12 +1313,10 @@ function App() {
   }
   const [initialLoading,setInitialLoading]=useState(true);
   const presetRequest = useRef(null);
-  const [presetFraction,setPresetFraction]=useState(0);
   const [loadingPresets, setLoadingPresets] = useState(false);
   function readPresets() {
     if (presetRequest.current) return presetRequest.current;
-    setPresetFraction(0);
-    const request = api("directory-index",{early:true},fraction=>{if(presetRequest.current===request)setPresetFraction(fraction)}).then(data => {
+    const request = api("directory-index",{early:true}).then(data => {
       const entries=data.presets;
       if (presetRequest.current === request) {
         setFolders(data.folders);
@@ -1337,9 +1348,7 @@ function App() {
     if (!liveState) return;
     let current=true;
     setFolders([]);Q([]);setDirectoryError("");
-    readPresets().catch(error => {if(current)setDirectoryError(error.message)}).finally(()=>{
-      if(current)setInitialLoading(false);
-    });
+    readPresets().catch(error => {if(current)setDirectoryError(error.message)});
     return () => {
       current=false;
       presetRequest.current = null;
@@ -1688,13 +1697,13 @@ function App() {
   useEffect(()=>{
     if (usbPaused || msg) setInitialLoading(false);
   },[usbPaused,msg]);
-  const loadingStep = !previewChecked ? 1 : !liveState ? 2 : libraryPending ? 3 : 4;
+  const loadingStep = previewChecked ? 3 : 1;
   return (
     <div className="shell">
-      {initialLoading && liveState && (
+      {initialLoading && !liveState && !usbPaused && !waitingReason && (
         <div className="preset-loading" role="status">
           <div className="splash-chain" aria-hidden="true">
-            {["pitch","overdrive","amp","cab","reverb"].map((key,i)=><div key={key} className="splash-block" style={{"--fill":(i<loadingStep?100:i>loadingStep?0:25+75*(i===4?presetFraction:0))+"%"}}>
+            {["pitch","overdrive","amp","cab","reverb"].map((key,i)=><div key={key} className="splash-block" style={{"--fill":(i<loadingStep?100:i>loadingStep?0:25)+"%"}}>
               <img src={icons[key]} alt=""/><img className="splash-color" src={icons[key]} alt=""/>
             </div>)}
           </div>
@@ -1796,6 +1805,7 @@ function App() {
                       captures={captures}
                       error={captureError}
                       retry={() => {
+                        captureRequest.current=null;
                         setCaptures(null);
                         setRetry(retry + 1);
                       }}
@@ -2029,7 +2039,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => H(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.7.0</span>
+        <span className="foot-version">Cortec Remote v0.7.1</span>
         <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());

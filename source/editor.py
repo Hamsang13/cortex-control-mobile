@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from queue import Empty, SimpleQueue
+from threading import Event, Lock
 from time import monotonic as clock_seconds
 import xml.etree.ElementTree as ET
 
@@ -310,8 +311,53 @@ def capture_layout(folders, pinned=None, recent=None, favorites=None):
     return dict(folders=tree, pinned=pinned)
 
 
+class PresetSlotIndex:
+    """Track full local setlist broadcasts; partial updates invalidate the folder."""
+    def __init__(self):
+        self.folders = {}
+        self.versions = {}
+
+    def append(self, message):
+        for folder in (message.folder, message.to_folder):
+            key = folder.key.rstrip("/")
+            if not key.startswith("/media/p4/Presets/"):
+                continue
+            self.versions[key] = self.versions.get(key, 0) + 1
+            entries = folder.files
+            if len(entries) == 256 and {e.index for e in entries if e.HasField("index")} == set(range(256)):
+                self.folders[key] = entries
+            else:
+                self.folders.pop(key, None)
+
+
+class StartupDirectory:
+    """Keep the File replies from the connect handshake until the first scan."""
+    def __init__(self, qc, setlists):
+        from pyquadcortex.client import pa
+
+        self.inbox = SimpleQueue()
+        self.deadline = clock_seconds() + 12
+        self.capture_key = qc.CAPTURES_LIBRARY
+        self.required = {str(setlists.USER).rstrip("/"), str(setlists.FACTORY).rstrip("/"), self.capture_key}
+        self.seen = set()
+        self.entry = (pa.FileMessage, lambda m: bool(m.folder.key), self)
+        self.slot_index = PresetSlotIndex()
+        with qc._t._lock:
+            qc._t._collectors.extend([
+                self.entry, (pa.FileMessage, lambda m: m.type == 0, self.slot_index),
+            ])
+
+    def append(self, message):
+        if clock_seconds() <= self.deadline:
+            self.inbox.put(message)
+            folder = message.folder
+            key = folder.key.rstrip("/")
+            if key in self.required and (len(folder.files) == 256 or key == self.capture_key):
+                self.seen.add(key)
+
+
 class Editor:
-    def __init__(self, api, qc):
+    def __init__(self, api, qc, startup_directory=None):
         from pyquadcortex.catalog import _extract_xml, parse_model_repo
 
         self.api, self.qc = api, qc
@@ -332,7 +378,21 @@ class Editor:
         self.grid = None
         self.slots = {}
         self.slots_valid_until = 0
+        from pyquadcortex.client import pa
+        self.startup_directory = startup_directory
+        if startup_directory is None:
+            self.slot_index = PresetSlotIndex()
+            with qc._t._lock:
+                qc._t._collectors.append((pa.FileMessage, lambda m: m.type == 0, self.slot_index))
+        else:
+            self.slot_index = startup_directory.slot_index
+        self.capture_lock = Lock()
+        self.capture_rows = None
         self.capture_entries = {}
+        self.capture_folders = None
+        self.capture_root = None
+        self.capture_ready = Event()
+        self.capture_details = None
         self.identity_retry_at = 0
         self.device_name = None
         self.device_key = None
@@ -375,7 +435,16 @@ class Editor:
         return None
 
     def captures(self):
-        entries = self.qc.captures()
+        with self.capture_lock:
+            folder = self.capture_root
+            if folder is not None and self.capture_rows and self.capture_rows[0] is folder:
+                return self.capture_rows[1]
+            rows = self._capture_rows(folder)
+            self.capture_rows = (folder, rows)
+            return rows
+
+    def _capture_rows(self, folder):
+        entries = [e for e in folder.files if e.name] if folder is not None and folder.files else self.qc.captures()
         self.capture_entries = {e.key: e for e in entries}
         return [
             dict(
@@ -393,20 +462,17 @@ class Editor:
             for e in entries
         ]
 
-    def read_capture_layout(self):
+    def read_capture_layout(self, details=True):
         from pyquadcortex.client import pa
 
         q = self.qc
-        messages = q._t.collect(
-            pa.FileMessage,
-            lambda: q._t.send(pa.FileMessage(action=pa.MessageAction.READ)),
-            18,
-            match=lambda m: bool(m.folder.key),
-        )
-        folders = {m.folder.key: m.folder for m in messages}
+        folders = self.capture_folders or {}
         if q.CAPTURES_LIBRARY not in folders:
             raise ValueError("캡처 폴더 조회에 실패했습니다. 다시 시도하세요.")
+        if not details:
+            return capture_layout(list(folders.values()))
         entries = folders[q.CAPTURES_LIBRARY].files
+        known = {e.key for e in entries}
 
         def membership(reader):
             try:
@@ -416,7 +482,7 @@ class Editor:
             paths = {
                 f.key
                 for f in folders.values()
-                if any(e.key in self.capture_entries for e in f.files)
+                if any(e.key in known for e in f.files)
             }
             names = {x.name for x in items if x.folder_key in paths}
             return [e.key for e in entries if e.name in names or e.key in names]
@@ -426,13 +492,57 @@ class Editor:
             pinned = list(p.captures)
         except TimeoutError:
             pinned = None
-        self.capture_entries = {e.key: e for e in entries}
         return capture_layout(
             list(folders.values()),
             pinned,
-            membership(lambda: q.recents(timeout=2)),
+            membership(lambda: q.recents(timeout=2).items),
             membership(lambda: q.favorites(timeout=2, attempts=1)),
         )
+
+    def save(self, request):
+        from pyquadcortex.client import pa
+        from time import sleep
+
+        q = self.qc
+        def location():
+            entry = next(iter(q.recents().items), None)
+            if entry is None or entry.is_factory or not entry.folder_key.startswith("/media/p4/Presets/"):
+                raise ValueError("현재 프리셋의 쓰기 가능한 저장 위치를 확인할 수 없습니다.")
+            return entry.folder_key, entry.name
+
+        folder, name = location()
+        listing = self.slot_index.folders.get(folder)
+        entries = listing if listing is not None else q.list_presets(folder)
+        version = self.slot_index.versions.get(folder, 0)
+        matches = [e for e in entries if e.name == name]
+        if len(matches) != 1 or matches[0].is_readonly:
+            raise ValueError("현재 프리셋의 저장 슬롯을 확인할 수 없습니다.")
+        target = matches[0]
+        # Validate the live revision immediately before writing, after any slow listing.
+        state = self.snapshot()
+        if (state["name"] != name or state["rev"] != request.get("rev")
+                or state["scene"] != request.get("scene") or location() != (folder, name)):
+            raise ValueError("저장 전에 프리셋이 변경되었습니다.")
+        latest_list = self.slot_index.folders.get(folder)
+        if latest_list is not listing or self.slot_index.versions.get(folder, 0) != version:
+            latest = [e for e in (latest_list or ()) if e.name == name]
+            if (len(latest) != 1 or latest[0].index != target.index or latest[0].is_readonly
+                    or latest[0].instrument != target.instrument):
+                raise ValueError("저장 전에 프리셋 슬롯이 변경되었습니다.")
+        self.clear_edit_history()
+        write = pa.FileMessage(type=0)
+        write.folder.key = folder
+        write.folder.is_factory = False
+        write.folder.files.add(index=target.index, name=name, instrument=target.instrument)
+        q._file_operation(write, timeout=.15)
+        deadline = clock_seconds() + 4
+        while q.preset_dirty() and clock_seconds() < deadline:
+            sleep(.05)
+        result = self.snapshot()
+        if result["dirty"] or result["name"] != name:
+            raise ValueError("본체에서 현재 프리셋 저장을 확인하지 못했습니다.")
+        result["savedName"] = name
+        return result
 
     def read_device_identity(self):
         if self.device_name or clock_seconds() < self.identity_retry_at:
@@ -472,23 +582,45 @@ class Editor:
         transport = self.qc._t
         api = self.api
         user_key = str(api.Setlist.USER).rstrip("/")
-        inbox = SimpleQueue()
-        # Transport calls append on each collector outside its registry lock.
-        class Inbox:
-            append = staticmethod(inbox.put)
-        entry = (pa.FileMessage, lambda m: m.type == 0 and bool(m.folder.key), Inbox())
-        with transport._lock:
-            transport._collectors.append(entry)
+        startup, self.startup_directory = self.startup_directory, None
+        reuse = (startup is not None and clock_seconds() <= startup.deadline
+                 and startup.required.issubset(startup.seen))
+        if reuse:
+            inbox, entry = startup.inbox, startup.entry
+        else:
+            inbox = SimpleQueue()
+            class Inbox:
+                append = staticmethod(inbox.put)
+            entry = (pa.FileMessage, lambda m: bool(m.folder.key), Inbox())
+            with transport._lock:
+                if startup is not None:
+                    transport._collectors.remove(startup.entry)
+                transport._collectors.append(entry)
         folders = {}
+        capture_folders = {}
         try:
-            transport.send(pa.FileMessage(action=pa.MessageAction.READ))
-            deadline = clock_seconds() + 12
+            if reuse:
+                deadline = startup.deadline
+            else:
+                transport.send(pa.FileMessage(action=pa.MessageAction.READ))
+                deadline = clock_seconds() + 12
             while True:
                 try:
                     message = inbox.get(timeout=max(0, deadline-clock_seconds()))
                 except Empty:
                     break
                 f = message.folder
+                if f.key == self.qc.CAPTURES_LIBRARY or f.parent_key or f.is_downloads:
+                    previous = capture_folders.get(f.key)
+                    if previous is None or len(f.files) >= len(previous.files):
+                        capture_folders[f.key] = f
+                        if self.capture_root is not None or (f.key == self.qc.CAPTURES_LIBRARY and f.files):
+                            self.capture_folders = dict(capture_folders)
+                        if f.key == self.qc.CAPTURES_LIBRARY and f.files:
+                            self.capture_root = f
+                            self.capture_ready.set()
+                if message.type != 0:
+                    continue
                 key = f.key.rstrip("/")
                 factory = key == str(api.Setlist.FACTORY).rstrip("/")
                 if f.is_plugin or not (factory or key.startswith("/media/p4/Presets/") or f.is_downloads or f.is_cloud):
@@ -507,8 +639,11 @@ class Editor:
                             on_user_ready()
                             on_user_ready = None
         finally:
+            self.capture_ready.set()
             with transport._lock:
                 transport._collectors.remove(entry)
+        if self.qc.CAPTURES_LIBRARY in capture_folders and capture_folders[self.qc.CAPTURES_LIBRARY].files:
+            self.capture_folders = capture_folders
         if user_key not in folders:
             raise ValueError("본체 세트리스트 응답이 지연되었습니다. 다시 열어 주세요.")
         return list(folders.values())
@@ -584,6 +719,8 @@ class Editor:
             if scene != target:
                 raise ValueError("Scene change was not confirmed")
             return dict(scene=scene)
+        if action == "save":
+            return self.save(d)
         state = self.snapshot()
         if state["rev"] != d.get("rev") or state["scene"] != d.get("scene"):
             raise ValueError("본체 상태가 변경되었습니다. 다시 읽은 뒤 시도하세요.")
@@ -629,37 +766,6 @@ class Editor:
                 # Wait for the reply correlated to this exact slot recall.
                 return self.snapshot(q.read_preset(path, slot))
             q.recall_preset(path, slot)
-        elif action == "save":
-            # The device records the containing folder in its current Recents entry.
-            recent = next(iter(q.recents().items), None)
-            if recent is None or recent.name != state["name"] or recent.is_factory or not recent.folder_key.startswith("/media/p4/Presets/"):
-                raise ValueError("현재 프리셋의 쓰기 가능한 저장 위치를 확인할 수 없습니다.")
-            folder = recent.folder_key
-            matches = [x for x in q.list_presets(folder) if x.name == state["name"]]
-            if len(matches) != 1 or matches[0].is_readonly:
-                raise ValueError("현재 프리셋의 저장 슬롯을 확인할 수 없습니다.")
-            existing = matches[0]
-            slot = existing.index
-            if str(q.read_current_preset().hash) != state["identity"]:
-                raise ValueError("저장 전에 프리셋이 변경되었습니다.")
-            self.clear_edit_history()
-            from pyquadcortex.client import pa
-            write = pa.FileMessage(type=0)
-            write.folder.key = folder
-            write.folder.is_factory = False
-            write.folder.files.add(index=slot, name=existing.name, instrument=existing.instrument)
-            q._file_operation(write, timeout=.15)
-            # The slot already had this name before the write. A second folder
-            # listing cannot confirm the edit and may wait on all 256 slots.
-            from time import sleep
-            deadline = clock_seconds() + 4
-            while q.preset_dirty() and clock_seconds() < deadline:
-                sleep(.05)
-            result = self.snapshot()
-            if result["dirty"] or result["name"] != existing.name:
-                raise ValueError("본체에서 현재 프리셋 저장을 확인하지 못했습니다.")
-            result["savedName"] = existing.name
-            return result
         else:
             try:
                 before_frames = self.read_history_frames()
