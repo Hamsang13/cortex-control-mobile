@@ -1,3 +1,7 @@
+import {useRemoteFeatures} from "./remoteFeatures";
+import {ModelPhoto} from "./ModelPhoto";
+import originalModels from "./original-models.json";
+import {additionalOrigin, deviceList} from "./modelOrigins.mjs";
 import SaveIcon from "./SaveIcon";
 import {modeNames,networkMode} from "./ConnectionChoice";
 import {bluetoothMode, bluetoothApi} from "./bleTransport";
@@ -88,6 +92,11 @@ function placement(model) {
     ...(model.capture ? { capture: model.capture } : {}),
   };
 }
+const accessHints = {
+  "hotspot-access":"리모트 디바이스의 개인 Wi-Fi에 연결한 뒤 고정 주소로 다시 여세요.",
+  "shared-network":"개인 Wi-Fi에서 이 브라우저를 등록하거나 기존 접속 키로 여세요.",
+  "key-required":"설치 시 표시된 키 포함 주소로 여세요.",
+};
 async function api(action, body = {}, onProgress) {
   if (bluetoothMode) return bluetoothApi(action,body,onProgress);
   const response = await fetch("/api/" + action, {
@@ -98,8 +107,12 @@ async function api(action, body = {}, onProgress) {
     },
     body: JSON.stringify(body),
   });
-  if (response.status === 403)
-    throw Error("설치 시 표시된 키 포함 주소로 여세요.");
+  if (response.status === 403) {
+    const reply=await response.json().catch(()=>({}));
+    const error=new Error(accessHints[reply.reason] || accessHints["key-required"]);
+    error.accessDenied=true;
+    throw error;
+  }
   let data;
   const total = Number(response.headers.get("Content-Length"));
   if (onProgress && response.ok && total > 0 && response.body) {
@@ -147,7 +160,7 @@ const headerMeters = [
   ["OUT", physicalOutputs],
 ];
 
-function SignalMeters({ active, ioOpen }) {
+function SignalMeters({ active, ioOpen, visible }) {
   const publish = React.useContext(PublishMeters);
   const frame = useMeterFrame();
   useEffect(() => {
@@ -183,6 +196,7 @@ function SignalMeters({ active, ioOpen }) {
     };
   }, [active, publish, ioOpen]);
 
+  if (!visible) return null;
   return <div className="signal-meters" aria-label="Quad Cortex physical signal levels">
     {headerMeters.map(([type, channels]) => <div className="signal-line" key={type}>
       <span className="signal-label">{type} {channels.map((channel,i) =>
@@ -687,10 +701,13 @@ function CaptureBrowser({ t, captures, layout, error, retry, render }) {
           </button>
         ))}
       </div>
-      {error && <button onClick={retry}>{t(error)} · {t("다시 읽기")}</button>}
+      {Object.entries(error).filter(([,message])=>message).map(([part,message])=>
+        <button key={part} title={message} onClick={()=>retry(part)}>
+          {t(part==="layout"?"캡처 폴더를 읽지 못했습니다.":"캡처 목록을 읽지 못했습니다.")} · {t("다시 읽기")}
+        </button>)}
       {tab === "Folder" && options === "filter" && (
         <button
-          onClick={retry}
+          onClick={()=>retry(null)}
         >
           {t("본체 목록 다시 읽기")}
         </button>
@@ -698,7 +715,7 @@ function CaptureBrowser({ t, captures, layout, error, retry, render }) {
       {tab === "Library" || (!current && (query || type || version)) ? (
         results
       ) : !layout ? (
-        <><small>{t("폴더 읽는 중…")}</small>{results}</>
+        <>{!error.layout && <small>{t("폴더 읽는 중…")}</small>}{results}</>
       ) : current && current.parent !== "local_nc_root" ? (
         <>
           <button
@@ -862,8 +879,83 @@ function GigScenes({state:s,current,enabled,select,run}) {
   })}</div>;
 }
 
+// Only factory-owned folder membership can establish a factory capture's identity.
+function indexFactoryOrigins(layout) {
+  const byId = new Map();
+  const folders = layout?.folders || [];
+  const byKey = new Map(folders.map(f => [f.key, f]));
+  for (const version of [1, 2]) {
+    const root = byKey.get(version+"_f");
+    if (root?.parent !== "local_nc_root" || root.name !== "Factory Captures V"+version) continue;
+    const section = "V"+version;
+    for (const id of root.members || []) byId.set(id, {version});
+    for (const folder of folders) {
+      const original = lookupOrigin(section, folder.name);
+      if (!original) continue;
+      let parent = folder.parent;
+      const seen = new Set();
+      while (parent && parent !== root.key && !seen.has(parent)) {
+        seen.add(parent);
+        parent = byKey.get(parent)?.parent;
+      }
+      if (parent !== root.key) continue;
+      for (const id of folder.members || []) {
+        const entry = byId.get(id);
+        if (entry?.version === version) {
+          entry.original = entry.original === undefined || entry.original === original ? original : null;
+        }
+      }
+    }
+  }
+  return byId;
+}
+
+// The device omits spaces in some names and the publisher uses typographic
+// apostrophes, including before two-digit cabinet years. Preserve model numbers.
+function originKey(name) {
+  return name.replace(/[’‘]/g, "'").replace(/'(\d{2})\b/g, "$1").replace(/\s/g, "").toLowerCase();
+}
+const normalizedOrigins = Object.fromEntries(Object.entries(originalModels).map(([section, table]) => {
+  const aliases = new Map();
+  for (const [name, original] of Object.entries(table)) {
+    const key = originKey(name);
+    aliases.set(key, aliases.has(key) && aliases.get(key) !== original ? null : original);
+  }
+  return [section, aliases];
+}));
+function lookupOrigin(section, name) {
+  const table = originalModels[section];
+  return Object.hasOwn(table, name) ? table[name] : normalizedOrigins[section].get(originKey(name));
+}
+function originalModelName(model, factoryOrigins) {
+  if (model.plugin) return null;
+  const name = model.name || "";
+  if (model.capture) {
+    const entry = factoryOrigins.get(model.capture);
+    if (!entry || entry.version !== Number(model.version)) return null;
+    const section = "V"+entry.version;
+    return lookupOrigin(section, name) || lookupOrigin(section, name.replace(/ \d+$/, "")) || entry.original || null;
+  }
+  return lookupOrigin("native", name) || lookupOrigin("native", name.replace(/ \((M|ST|S\/C)\)$/, "")) || null;
+}
+
+function modelHintDetails(model, factoryOrigins) {
+  const original = originalModelName(model, factoryOrigins);
+  if (original) return {label: "Based on", text: original, original, photo:original, kind:"documented", source:deviceList};
+  const match = additionalOrigin(model, factoryOrigins, originalModels);
+  if (match) {
+    const toneOnly = match.kind === "similar" || match.kind === "titleTone";
+    const label = match.kind === "documented" ? "Based on" : toneOnly ? "Similar tone" : "Likely model";
+    return {...match,label,text:match.original,photo:toneOnly ? null : match.original};
+  }
+  const label = model.plugin ? pluginNames[model.plugin] || "Plugin"
+    : model.capture ? "Neural Capture" : "Quad Cortex";
+  return {label, text: model.name};
+}
+
 function App() {
-  const settingsLanguage=useSettingsLanguage();
+  const {features,changeFeature}=useRemoteFeatures();
+  const settingsLanguage=useSettingsLanguage(api);
   const {language,t}=settingsLanguage;
   const [network,setNetwork]=useState(null);
   const networkEpoch=useRef(0);
@@ -916,6 +1008,14 @@ function App() {
     };
   },[libraryOpen]);
   const [settingsOpen,setSettingsOpen]=useState(false);
+  const trialTicket=network?.phase==="trial"?network.ticket:null;
+  const shownTrial=useRef(null);
+  useEffect(()=>{
+    if(trialTicket && shownTrial.current!==trialTicket){
+      shownTrial.current=trialTicket;
+      setSettingsOpen(true);
+    }
+  },[trialTicket]);
   const [ioOpen,setIOOpen]=useState(false);
   const [liveState, S] = useState(null),
     [preview, setPreview] = useState(null),
@@ -925,7 +1025,7 @@ function App() {
     [captures, setCaptures] = useState(null),
     [filter, setFilter] = useState(""),
     [product, setProduct] = useState(""),
-    [captureError, setCaptureError] = useState(""),
+    [captureError, setCaptureError] = useState({}),
     [picked, P] = useState(null),
     [category, C] = useState(""),
     [page, G] = useState(0),
@@ -948,6 +1048,7 @@ function App() {
     history = useRef({ undo: [], redo: [] });
   const mode = useRef(null);
   const hadConnection=useRef(false), nextPoll=useRef(0);
+  const [accessEntry,setAccessEntry]=useState("");
   const [waitingReason,setWaitingReason]=useState("");
   function waitForDevice(reason) {
     setWaitingReason(reason);
@@ -1023,7 +1124,7 @@ function App() {
         setPluginNotice("현재 라이브러리와 Cortex Control의 본체가 다릅니다. USB로 본체를 다시 연결하세요.");
         return;
       }
-      L(previous=>({...previous,deviceKey:result.deviceKey,owned:result.owned}));
+      L(previous=>({...previous,...result}));
       setPluginNotice([result.owned && ("보유 플러그인 "+result.owned.length+"개 확인"), result.inactive?.length && ("활성화 불가 "+result.inactive.length+"개"), result.unknown?.length && ("미확인 "+result.unknown.length+"개")].filter(Boolean).join(" · "));
     } catch(error) {
       if(version===epoch.current)setPluginNotice(error.message);
@@ -1107,7 +1208,7 @@ function App() {
       if (version === epoch.current) {
         T(e.message);
         nextPoll.current=Date.now()+1500;
-        waitForDevice(e instanceof TypeError || /키 포함 주소/.test(e.message) ? "remote" : "sync");
+        waitForDevice(e instanceof TypeError || e.accessDenied ? "remote" : "sync");
       }
     } finally {
       reading.current = false;
@@ -1136,20 +1237,29 @@ function App() {
     setFilter("");
   }, [category]);
   const captureGeneration = useRef(0);
+  const captureSequence = useRef({layout:0,rows:0});
   const [captureLayout,setCaptureLayout] = useState(null);
-  async function readCaptures(refresh=false) {
-    const generation = ++captureGeneration.current;
-    setCaptureError("");
-    const layout = api("capture-layout",{refresh}).then(value=>{
-      if (generation === captureGeneration.current) setCaptureLayout(value);
-    });
-    const readRows = () => api("captures").then(rows=>{
-      if (generation === captureGeneration.current) setCaptures(rows);
-    });
-    const rows = refresh ? layout.then(readRows) : readRows();
-    const results = await Promise.allSettled([layout,rows]);
-    const failure = results.find(result=>result.status==="rejected");
-    if (failure && generation === captureGeneration.current) setCaptureError(failure.reason.message);
+  const factoryOrigins = React.useMemo(()=>features.modelHint ? indexFactoryOrigins(captureLayout) : null,[captureLayout, features.modelHint]);
+  const [modelHint,setModelHint] = useState(null);
+  const modelHintTimer = useRef(null);
+  useEffect(()=>()=>clearTimeout(modelHintTimer.current),[]);
+  async function readCaptures(refresh=false, only=null) {
+    const generation=captureGeneration.current;
+    async function read(part, action, apply) {
+      const sequence=++captureSequence.current[part];
+      const current=()=>generation===captureGeneration.current && sequence===captureSequence.current[part];
+      setCaptureError(old=>({...old,[part]:null}));
+      try {
+        const result=await api(action,action==="capture-layout"?{refresh}:{});
+        if (current()) apply(result);
+      } catch(error) {
+        if (current()) setCaptureError(old=>({...old,[part]:error.message}));
+      }
+    }
+    const layout=only==="rows" ? null : read("layout","capture-layout",setCaptureLayout);
+    if (refresh) await layout;
+    if (generation!==captureGeneration.current) return;
+    await Promise.all([layout,only==="layout" ? null : read("rows","captures",setCaptures)]);
   }
   async function toggleUsb() {
     if (lock.current) return;
@@ -1304,10 +1414,15 @@ function App() {
       const entries=data.folders.filter(f=>f.name==="My Presets").flatMap(f=>f.entries);
 
       if (presetRequest.current === request) {
-        setFolders(data.folders);
+        setFolders(previous=>data.partial
+          ? [...previous.filter(f=>!data.folders.some(next=>next.key===f.key)),...data.folders]
+          : data.folders);
+        if (data.partial) setDirectoryError("일부 프리셋 폴더를 읽지 못했습니다.");
         if (refresh) setFolderName(name=>data.folders.some(f=>f.name===name) ? name : "My Presets");
-        Q(entries);
-        setCachedSlots(entries);
+        if (!data.partial || data.folders.some(f=>f.name==="My Presets")) {
+          Q(entries);
+          setCachedSlots(entries);
+        }
       }
       return entries;
     }).catch(error => {
@@ -1456,6 +1571,11 @@ function App() {
     });
   }
   function placeModel(model, target) {
+    clearTimeout(modelHintTimer.current);
+    if (features.modelHint) {
+      setModelHint(modelHintDetails(model, factoryOrigins));
+      modelHintTimer.current = setTimeout(()=>setModelHint(null),2000);
+    }
     if (target?.col == null) return;
     const {row,col} = target;
     return remember("place", {row,col,...placement(model)}, () => {
@@ -1603,7 +1723,7 @@ function App() {
   const modelRow = (m) => (
     <button
       key={m.capture || m.model}
-      title={pluginOwnershipUnconfirmed(m) ? "사용 가능 여부 미확인" : undefined}
+      title={lib.inactive?.includes(String(m.plugin)) ? t("활성화 불가") : pluginOwnershipUnconfirmed(m) ? t("미확인") : undefined}
       className={
         "entry model " +
         (active?.model === m.model &&
@@ -1648,15 +1768,6 @@ function App() {
           }}
         />
       )}
-      {category === "Neural Capture" &&
-        captures === null &&
-        (captureError ? (
-          <button onClick={() => readCaptures(true)}>
-            {t(captureError)} · {t("다시 읽기")}
-          </button>
-        ) : (
-          <p>{t("캡처 목록 읽는 중…")}</p>
-        ))}
       {((category === "Neural Capture" && captures) ||
         (category === "Plugins" && product)) && <small>{items.length}개</small>}
       {category==="Plugins" || category==="Neural Capture"
@@ -1700,7 +1811,7 @@ function App() {
             GIG VIEW
           </button>
         </nav>
-        <SignalMeters active={!!liveState && !paused} ioOpen={ioOpen} />
+        <SignalMeters visible={features.meters} active={!!liveState && !paused} ioOpen={ioOpen} />
         <DeviceToolbar api={api} online={!!liveState && !paused} busy={busy} revision={s?.rev} travel={travel} report={T}/>
         <button className="io-launch" title="I/O Settings" aria-label="I/O Settings" onClick={()=>setIOOpen(true)}>I/O</button>
 </>}
@@ -1708,7 +1819,17 @@ function App() {
       {paused && <section className={"usb-wait"+(hadConnection.current?" usb-interrupted":"")} lang={language} aria-label={t("연결 안내")} role="status">
         <img src={icons.neuralLogo} alt=""/>
         <h2>{t(waitingReason==="remote"?"리모트 디바이스에 접속해 주세요":waitingReason==="sync"?"Quad Cortex 연결을 확인해 주세요":"Quad Cortex를 연결해 주세요")}</h2>
-        <p>{t(waitingReason==="remote"?(msg==="설치 시 표시된 키 포함 주소로 여세요."?msg:"리모트 디바이스와의 네트워크 연결을 확인해 주세요."):usbPaused?"USB 연결을 누르면 본체와 다시 연결합니다.":waitingReason==="sync"?"USB 케이블과 본체 상태를 확인해 주세요. 연결을 다시 시도하고 있습니다.":hadConnection.current?"USB 연결이 끊겼습니다. 다시 연결하면 현재 프리셋과 씬을 불러옵니다.":"본체 전원을 켜고 USB 데이터 케이블로 연결하면 현재 프리셋을 불러옵니다.")}</p>
+        <p>{t(waitingReason==="remote"?(Object.values(accessHints).includes(msg)?msg:"리모트 디바이스와의 네트워크 연결을 확인해 주세요."):usbPaused?"USB 연결을 누르면 본체와 다시 연결합니다.":waitingReason==="sync"?"USB 케이블과 본체 상태를 확인해 주세요. 연결을 다시 시도하고 있습니다.":hadConnection.current?"USB 연결이 끊겼습니다. 다시 연결하면 현재 프리셋과 씬을 불러옵니다.":"본체 전원을 켜고 USB 데이터 케이블로 연결하면 현재 프리셋을 불러옵니다.")}</p>
+        {waitingReason==="remote" && Object.values(accessHints).includes(msg) && <form onSubmit={e=>{
+          e.preventDefault();
+          const key=accessEntry.trim().split("#").pop();
+          if(!key)return;
+          history.replaceState(null,"",location.pathname+location.search+"#"+encodeURIComponent(key));
+          setAccessEntry("");refresh(true);
+        }}>
+          <input type="password" aria-label={t("기존 접속 키")} placeholder={t("기존 접속 키")} value={accessEntry} onChange={e=>setAccessEntry(e.target.value)}/>
+          <button disabled={!accessEntry.trim()}>{t("연결")}</button>
+        </form>}
         {usbPaused && <button onClick={toggleUsb} disabled={busy}>{t("USB 연결")}</button>}
       </section>}
       {(!paused || hadConnection.current) && <div inert={paused} className={"workspace"+(libraryOpen?" library-open":"")}>
@@ -1743,8 +1864,9 @@ function App() {
                 <>
                   <button onClick={() => C("")}>‹　{family(category)}</button>
                   {category === "Plugins" ? (
-                    <><button onClick={requestPluginRefresh} disabled={syncingPlugins || busy}>Refresh ↻</button>
-                    <small className="plugin-sync-note" role="status">{pluginNotice || "Refresh로 빈 프리셋에서 플러그인 전원을 검사합니다."}</small>
+                    <>{features.probe && <><button onClick={requestPluginRefresh} disabled={syncingPlugins || busy}>Refresh ↻</button>
+                    {lib.checkedAt && <small>{t("마지막 검사")} · {new Date(lib.checkedAt*1000).toLocaleString()}</small>}
+                    <small className="plugin-sync-note" role="status">{pluginNotice || "Refresh로 빈 프리셋에서 플러그인 전원을 검사합니다."}</small></>}
                     {[["OWNED PLUGINS",plugins.filter(id=>lib.owned?.includes(String(id)))],["ALL PLUGINS",plugins.filter(id=>!lib.owned?.includes(String(id)))]].filter(([,ids])=>ids.length).map(([title,ids])=><details key={title} className="plugin-section" open>
                       <summary>{title}</summary>
                         {ids.map((id) => (
@@ -1761,6 +1883,8 @@ function App() {
                                 {product === id ? "▾" : "▸"}
                               </span>
                               {pluginNames[id] || "Plugin " + id}
+                              {lib.inactive?.includes(id) && <small> · {t("활성화 불가")}</small>}
+                              {lib.unknown?.includes(id) && <small> · {t("미확인")}</small>}
                             </button>
                             {product === id && (
                               <div className="plugin-children">{modelList}</div>
@@ -1770,7 +1894,7 @@ function App() {
                     </details>)}</>
                   ) : category === "Neural Capture" ? (
                     <CaptureBrowser t={t} layout={captureLayout} captures={captures}
-                      error={captureError} retry={()=>readCaptures(true)}
+                      error={captureError} retry={part=>readCaptures(true,part)}
                       render={modelRow}
                     />
                   ) : (
@@ -1827,6 +1951,7 @@ function App() {
               <SaveIcon/>
             </button>
             {scenes}
+            {features.modelHint && modelHint && <span className="model-origin-hint" role="status">{features.modelPhoto && <ModelPhoto original={modelHint.photo}/>}<span><small>{modelHint.label}</small>{modelHint.text}</span></span>}
           </div>
           {
             <>
@@ -1916,7 +2041,7 @@ function App() {
                         open={()=>openRoute(row,"output")} />
                     </React.Fragment>
                   ))}
-                  {overlay && s && <GridCpuTotals cpu={cpu} blocks={s.blocks} pair={pair}/>}
+                  {features.pairCpu && overlay && s && <GridCpuTotals cpu={cpu} blocks={s.blocks} pair={pair}/>}
                 </div>
               </div>
               {route && (!gig || paramsOpen) && <RoutePanel key={[s.identity,s.scene,route.row,route.part].join("-")} route={route} state={s}
@@ -2001,13 +2126,13 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => H(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.8.1</span>
-        <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
+        <span className="foot-version">Cortec Remote v0.9.0</span>
+        {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
           el.animate([{opacity:0},{opacity:1,offset:.18},{opacity:1,offset:.60},{opacity:0}],
                      {duration:2000});
-        }}>With respect to Neural DSP</button>
+        }}>With respect to Neural DSP</button>}
       </footer>
       {drag && (
         <div className="ghost" style={{ left: drag.x, top: drag.y }}>
@@ -2023,13 +2148,14 @@ function App() {
       </section></div>}
       {refreshPrompt && <RefreshPrompt preset={refreshPrompt} choose={chooseRefresh}/>}
       </>}
-      {settingsOpen && <DeviceSettings settingsLanguage={settingsLanguage} api={api} network={network} onNetwork={updateNetwork} online={!!liveState && !paused} close={()=>setSettingsOpen(false)}/>}
+      {settingsOpen && <DeviceSettings features={features} changeFeature={changeFeature} key={trialTicket || "settings"} settingsLanguage={settingsLanguage} api={api} network={network} onNetwork={updateNetwork} online={!!liveState && !paused} close={()=>setSettingsOpen(false)}/>}
       {!paused && ioOpen && <IOSettings api={api} readOnly={paused} close={()=>setIOOpen(false)}/>}
       {!paused && modal && (
         <DirectoryFrame close={close}>
           <aside><small>PRESETS</small>{directoryNames.map(name=><button key={name} aria-pressed={folderName===name} onClick={()=>{setFolderName(name);K(0);F("")}}>{name}</button>)}</aside>
           <section><div className="directory-tools"><input aria-label="프리셋 검색" placeholder="Search" value={search} onChange={e=>F(e.target.value)}/><button aria-label="Refresh Directory" title="Refresh Directory" onClick={refreshDirectory}>↻</button><button onClick={close} aria-label="Directory 닫기">×</button></div>
           {directoryError && <button onClick={refreshDirectory}>{t(directoryError)} · {t("다시 읽기")}</button>}
+          {!loadingPresets && !directoryError && !directoryRows.length && <p>{t("항목 없음")}</p>}
           {loadingPresets && !directoryRows.length && <p role="status">{t("프리셋 목록을 읽는 중…")}</p>}
           <div className="picker"><div className="banks">{!["Downloads","Cloud Presets"].includes(folderName) && Array.from({length:32},(_,i)=><button key={i} className={bank===i?"on":""} onClick={()=>{
             K(i);F("");requestAnimationFrame(()=>document.querySelector(`.preset-directory-view [data-bank="${i}"]`)?.scrollIntoView({block:"start"}));

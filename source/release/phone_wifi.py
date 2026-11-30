@@ -1,4 +1,5 @@
 """Local privileged NetworkManager helper. Only the configured app UID may issue requests."""
+from itertools import chain, count
 import hashlib
 import json
 import os
@@ -23,7 +24,7 @@ SOCKET = Path("/run/cortex-network/control.sock")
 
 def nm(*args):
     return subprocess.run(["/usr/bin/nmcli", "--wait", "20", *args], check=True,
-                          capture_output=True, text=True, timeout=25).stdout.strip()
+                          capture_output=True, text=True, timeout=25).stdout.rstrip("\n")
 
 
 def profile(slot, ssid, password):
@@ -59,17 +60,22 @@ method=auto
 
 class Network:
     def __init__(self):
-        self.saved = SAVED.read_text().strip() if SAVED.exists() else ""
-        if self.saved not in SLOTS:
-            self.saved = ""
+        self.auto_path = SAVED.with_name("auto-wifi")
+        self.automatic = self.auto_path.exists()
+        self.saved = {}
+        if SAVED.exists():
+            raw = SAVED.read_text().strip()
+            if raw in SLOTS:
+                self.saved = {raw: None}  # Resolve legacy profile SSID on first scan.
+            else:
+                self.saved = json.loads(raw)
+        self.check_active = bool(self.saved) and not self.automatic
         self.phase = "idle"
         self.target = ""
         self.ticket = ""
         self.deadline = 0
         if PENDING.exists():
             self.phase = "recovering"
-        elif self.saved:
-            self.schedule(self.saved)
 
     def schedule(self, slot):
         PENDING.touch()
@@ -92,8 +98,13 @@ class Network:
         PENDING.unlink(missing_ok=True)
         self.phase = "idle"
         self.ticket = ""
+        self.deadline = time.monotonic() + 30
 
     def tick(self):
+        if self.check_active:
+            if not self.automatic and self.phase == "idle" and nm("-g","GENERAL.CONNECTION","device","show","wlan0") in self.saved:
+                self.fallback()
+            self.check_active = False
         if self.phase == "connected":
             if time.monotonic() >= self.deadline:
                 self.deadline = time.monotonic() + 5
@@ -102,14 +113,36 @@ class Network:
             return
         if time.monotonic() < self.deadline:
             return
+        if self.phase == "idle" and self.automatic and self.saved:
+            self.deadline = time.monotonic() + 30
+            active = nm("-g", "GENERAL.CONNECTION", "device", "show", "wlan0")
+            if active in self.saved:
+                self.target = active
+                self.phase = "connected"
+                self.deadline = time.monotonic() + 5
+                return
+            visible = self.request({"action":"scan"})["ssids"]
+            for slot, name in self.saved.items():
+                if name is None:
+                    name = nm("-e","no","-g","802-11-wireless.ssid","connection","show","id",slot)
+                    self.saved[slot] = name
+                if name in visible:
+                    self.schedule(slot)
+                    break
+            return
         if self.phase == "scheduled":
             self.phase = "recovering"
             # Single-radio devices cannot reliably discover stations while serving an AP.
             nm("device", "disconnect", "wlan0")
             nm("-g","SSID","device","wifi","list","ifname","wlan0","--rescan","yes")
             nm("connection", "up", "id", self.target, "ifname", "wlan0")
-            self.phase = "trial"
-            self.deadline = time.monotonic() + 90
+            if self.target in self.saved:
+                PENDING.unlink(missing_ok=True)
+                self.phase = "connected"
+                self.deadline = time.monotonic() + 5
+            else:
+                self.phase = "trial"
+                self.deadline = time.monotonic() + 90
         elif self.phase in ("trial", "recovering", "offline-pending"):
             self.fallback()
 
@@ -117,31 +150,43 @@ class Network:
         action = data.get("action")
         if action == "status":
             ssid = nm("-e","no","-g","802-11-wireless.ssid","connection","show","id",self.target) if self.phase in ("trial","connected") else ""
-            return dict(version=1, phase=self.phase, host=socket.gethostname()+".local", ticket=self.ticket, canOffline=True, ssid=ssid)
+            return dict(version=3, autoWifi=self.automatic, phase=self.phase, host=socket.gethostname()+".local", ticket=self.ticket, canOffline=True, ssid=ssid)
         if action == "scan":
             names = nm("-e","no","-g","SSID","device","wifi","list","ifname","wlan0","--rescan","auto")
             return dict(ssids=list(dict.fromkeys(filter(None, names.splitlines()))))
-        if action == "offline" and self.phase in ("connected","trial"):
-            SAVED.unlink(missing_ok=True)
-            self.saved = ""
-            PENDING.touch()
-            self.phase = "offline-pending"
-            self.deadline = time.monotonic()+4
+        if action in ("automatic", "offline"):
+            enabled = data.get("enabled") if action == "automatic" else False
+            if type(enabled) is not bool:
+                raise ValueError("Expected automatic Wi-Fi preference")
+            if enabled:
+                self.auto_path.touch()
+                if self.phase == "idle":
+                    self.deadline = 0
+            else:
+                self.auto_path.unlink(missing_ok=True)
+                if self.phase in ("connected","trial","scheduled"):
+                    PENDING.touch()
+                    self.phase = "offline-pending"
+                    self.deadline = time.monotonic()+4
+            self.automatic = enabled
             return self.request({"action":"status"})
         if action == "forget":
             SAVED.unlink(missing_ok=True)
-            self.saved = ""
+            self.auto_path.unlink(missing_ok=True)
+            self.automatic = False
             self.fallback()
-            for slot in SLOTS:
-                if (PROFILES/(slot+".nmconnection")).exists():
-                    nm("connection","delete","id",slot)
+            for path in PROFILES.glob("cortex-phone-*.nmconnection"):
+                if path.stem in SLOTS or path.stem.removeprefix("cortex-phone-").isdigit():
+                    nm("connection","delete","id",path.stem)
+            self.saved = {}
             return {}
-        if action == "join" and self.phase in ("idle","connected"):
+        if action == "join" and self.automatic and self.phase in ("idle","connected"):
             if self.phase == "idle":
                 current = nm("-g","GENERAL.CON-UUID","device","show","wlan0")
                 if current and current != "--" and nm("-g","802-11-wireless.mode","connection","show","uuid",current) == "ap":
                     LAST_AP.write_text(str(uuid.UUID(current)))
-            slot = next(s for s in SLOTS if s != self.saved)
+            slots = chain(SLOTS, (f"cortex-phone-{i}" for i in count()))
+            slot = next(candidate for candidate in slots if candidate not in self.saved)
             profile(slot, data.get("ssid"), data.get("password"))
             self.schedule(slot)
             return self.request({"action":"status"})
@@ -149,10 +194,13 @@ class Network:
             if nm("-g","GENERAL.CONNECTION","device","show","wlan0") != self.target:
                 raise ValueError("Phone hotspot is not active")
             tmp = SAVED.with_suffix(".tmp")
-            tmp.write_text(self.target)
+            name = nm("-e","no","-g","802-11-wireless.ssid","connection","show","id",self.target)
+            saved = {self.target: name}
+            saved.update((slot, ssid) for slot, ssid in self.saved.items() if ssid != name)
+            tmp.write_text(json.dumps(saved))
             tmp.replace(SAVED)
             PENDING.unlink(missing_ok=True)
-            self.saved = self.target
+            self.saved = saved
             self.phase = "connected"
             self.deadline = time.monotonic()+5
             return {}

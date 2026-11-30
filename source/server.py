@@ -3,6 +3,7 @@ import os
 import secrets
 import socket
 import sys
+from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -10,18 +11,19 @@ from threading import Lock
 from time import perf_counter
 
 ROOT = Path(__file__).resolve().parent
-from pi_settings import address, boot_proof, pi_request, read_config, hotspot_request
+from pi_settings import BrowserRegistry, remote_url, address, boot_proof, pi_request, read_config, hotspot_request
 PI_PATH = Path(os.environ["QC_PI_CONFIG"]) if os.getenv("QC_PI_CONFIG") else None
 PI_CONFIG = json.loads(os.environ["QC_RUNNING_CONFIG"]) if "QC_RUNNING_CONFIG" in os.environ else (read_config(PI_PATH) if PI_PATH else {})
 PORT = address(PI_CONFIG["url"])[1] if PI_CONFIG else 8765
 TOKEN = PI_CONFIG.get("key") or os.environ.get("QC_WEB_KEY") or secrets.token_urlsafe(18)
+BROWSERS = BrowserRegistry(PI_PATH.parent, TOKEN) if PI_PATH else None
 USB = ThreadPoolExecutor(max_workers=1)
 DIRECTORY = ThreadPoolExecutor(max_workers=1)
 connection = None
 tuner_meter = None
 live_meters = None
 DEMO = "--demo" in sys.argv
-from plugin_sync import GUIDE, load_snapshot, read_controller, save_snapshot
+from plugin_sync import GUIDE, load_plugin_status, read_controller, save_snapshot
 from editor import Editor, connect_editor
 from demo import Demo
 
@@ -154,7 +156,7 @@ def device_request(action, data):
                 entries = json.loads(target.read_text(encoding="utf8"))
                 if action == "library":
                     entries.pop("access", None)
-                    entries["owned"] = load_snapshot(entries.get("deviceKey"),cache_dir / "controller-plugins")
+                    entries.update(load_plugin_status(entries.get("deviceKey"),cache_dir / "controller-plugins"))
                 return entries
             if action == "live":
                 target = cache_dir / "preview.json"
@@ -201,7 +203,7 @@ def device_request(action, data):
         if action in ("io-settings", "io-set") and not DEMO and not (data.get("expressionOnly") or data.get("refresh")):
             store_library("io-settings", result)
         if action == "library" and not DEMO:
-            result["owned"] = load_snapshot(result.get("deviceKey"),cache_dir / "controller-plugins")
+            result.update(load_plugin_status(result.get("deviceKey"),cache_dir / "controller-plugins"))
         if action == "capture-layout":
             cached = cache_dir / "capture-layout.json"
             if cached.exists():
@@ -307,7 +309,12 @@ def directory_data(action, data):
         folders = json.loads(path.read_text(encoding="utf8")) if path.exists() else []
     elif current is not None and action == "directory-index" and data.get("includeEntries"):
         pending = USB.submit(start_directory_read, current, bool(data.get("refresh"))).result()
-        folders = pending.result()
+        try:
+            folders = pending.result()
+        except (ValueError,TimeoutError):
+            if current is not editor or not current.directory_folders:
+                raise
+            return dict(folders=list(current.directory_folders.values()), partial=True)
         if current is not editor:
             raise ValueError("USB 연결이 변경되었습니다.")
     elif current is not None:
@@ -388,7 +395,7 @@ def plugin_refresh(action, data):
             if editor is not target:
                 raise ValueError("USB 연결이 변경되었습니다.")
             result = probe_plugins(target, data, report)
-            save_snapshot(result, cache_dir / "controller-plugins")
+            save_snapshot(result, cache_dir / "controller-plugins", probe=True)
         except Exception as exc:
             with plugin_job_lock:
                 plugin_job.update(phase="error", error=str(exc) or type(exc).__name__)
@@ -468,6 +475,9 @@ def operate(action, data):
         from updater import state
         current = state()
         return {"available": True, "status": current["status"], "ticket": current.get("ticket")}
+    if action == "settings-language":
+        from pi_settings import settings_language
+        return settings_language(PI_PATH, data)
     if action in ("pi-settings", "pi-set"):
         return pi_request(PI_PATH, data, action == "pi-set")
     if action in ("directory-index", "directory-group"):
@@ -491,7 +501,8 @@ def operate(action, data):
                     cached[entry] = json.loads((cache_dir / (entry + ".json")).read_text(encoding="utf8"))
                     if entry == "library":
                         cached[entry].pop("access", None)
-                        cached[entry].pop("owned", None)
+                        for field in ("owned", "inactive", "unknown", "checkedAt"):
+                            cached[entry].pop(field, None)
                 except (OSError, ValueError):
                     pass
         return cached
@@ -607,8 +618,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in ("/api/meters", "/api/io-meter", "/api/gate-meter", "/api/master-state") or code != 200:
             super().log_request(code, size)
 
-    def send(self, status, content, mime):
+    def send(self, status, content, mime, cookie=None):
         self.send_response(status)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
@@ -645,10 +658,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         key = self.headers.get("X-QC-Key")
-        if key != TOKEN and not (PI_CONFIG and key == "" and hotspot_request(
-                self.connection.getsockname(), self.client_address[0],
-                self.headers.get("Host"), self.headers.get("Origin"))):
-            return self.send_error(403)
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        canonical = remote_url(PI_CONFIG) if PI_CONFIG else ""
+        same_origin = bool(canonical and canonical == origin == "http://" + host)
+        direct = bool(PI_CONFIG and hotspot_request(self.connection.getsockname(), self.client_address[0], host, origin))
+        current = None
+        if same_origin and BROWSERS and self.headers.get("Cookie"):
+            cookies = SimpleCookie()
+            try:
+                cookies.load(self.headers["Cookie"])
+                if "cortex_browser" in cookies:
+                    current = BROWSERS.identify(cookies["cortex_browser"].value)
+            except CookieError:
+                pass
+        if key != TOKEN and not (key is not None and (direct or current)):
+            reason = "shared-network" if PI_CONFIG else "key-required"
+            if PI_CONFIG and self.connection.getsockname()[0] == address(PI_CONFIG["url"])[0]:
+                reason = "hotspot-access"
+            return self.send(403, json.dumps({"reason":reason}).encode(), "application/json")
+        cookie = None
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if self.path == "/api/update-zip":
@@ -665,14 +694,36 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("잘못된 요청입니다.")
             action = self.path.removeprefix("/api/")
             started = perf_counter()
-            result = operate(self.path.removeprefix("/api/"), data)
+            if action.startswith("browser-"):
+                if action != "browser-status" and not (direct and same_origin and BROWSERS):
+                    return self.send(403, b'{"reason":"hotspot-access"}', "application/json")
+                if action == "browser-register" and not current:
+                    token = BROWSERS.update(name=data.get("name"))
+                    current = BROWSERS.identify(token)
+                    cookie = f"cortex_browser={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
+                elif action == "browser-revoke":
+                    BROWSERS.update(remove=str(data.get("id","")))
+                    if current == data.get("id"):
+                        current = None
+                        cookie = "cortex_browser=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+                elif action not in ("browser-status","browser-register"):
+                    raise ValueError("Unknown browser action")
+                result = dict(url=canonical, direct=direct, current=current, available=bool(BROWSERS),
+                              browsers=BROWSERS.browsers() if direct and same_origin and BROWSERS else [])
+            else:
+                result = operate(action, data)
+                if current and action == "pi-set" and "reconnect" in result and not data.get("key"):
+                    result["reconnect"]["url"] = remote_url({"url":result["url"]})+"/"
+                if current and action == "external-wifi" and isinstance(result,dict):
+                    result.pop("accessKey", None)
+
             if self.path not in ("/api/meters", "/api/io-meter", "/api/gate-meter", "/api/master-state"):
                 print(f"{self.path} {perf_counter() - started:.2f}s", flush=True)
             status = 200
         except Exception as exc:
             status = 400 if isinstance(exc, ValueError) else 503
             result = dict(error=str(exc) or type(exc).__name__)
-        self.send(status, json.dumps(result).encode(), "application/json")
+        self.send(status, json.dumps(result).encode(), "application/json", cookie)
 
 
 if __name__ == "__main__":

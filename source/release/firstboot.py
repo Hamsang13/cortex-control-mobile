@@ -5,10 +5,11 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
-from pi_settings import write_config
+from pi_settings import remote_url, write_config
 
 HOST = "10.42.0.1:8765"
 URL = "http://" + HOST
+REMOTE = remote_url({"url": URL}) + "/"
 
 
 def label(en, ko):
@@ -18,6 +19,10 @@ def label(en, ko):
 PAGE_START = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Cortex Remote</title>
 <style>
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input:is(:not([type]), [type=text], [type=search], [type=email], [type=url], [type=tel], [type=password], [type=number]), textarea {
+  -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+}
 *{box-sizing:border-box}html{color-scheme:dark}body{margin:0;min-height:100vh;min-height:100dvh;padding-bottom:calc(clamp(36px,6vh,64px) + env(safe-area-inset-bottom,0px));background:#0b0b0c;color:#eee;font:15px/1.5 system-ui,sans-serif}
 header{display:flex;align-items:center;justify-content:space-between;padding:10px clamp(16px,4vw,48px);border-bottom:1px solid #303032;background:#121213}
 header strong{font-size:17px}header label{position:relative;display:grid;place-items:center;width:44px;height:44px;border-radius:8px;background:#222224}
@@ -30,7 +35,7 @@ html[lang=en] span[lang=ko],html[lang=ko] span[lang=en]{display:none}
 @media(max-width:540px){main{margin:20px 12px 0;padding:18px 18px 26px}}
 </style><header><strong>Cortex Remote</strong><label title="Language / 언어">
 <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
-<select aria-label="Language / 언어" id="language"><option value="en">English</option><option value="ko">한국어</option></select></label></header><main>"""
+<select aria-label="Language / 언어" id="language" form="setup-form" name="language"><option value="en">English</option><option value="ko">한국어</option></select></label></header><main>"""
 
 LANGUAGE_SCRIPT = """<script>
 const menu=document.querySelector('#language');
@@ -78,10 +83,10 @@ class Setup(BaseHTTPRequestHandler):
             return self.send_error(404)
         self.page(f"""<h1>{label("Initial setup","Cortex Remote 최초 설정")}</h1>
 <p>{label("Keep your Wi-Fi name and password. Saving will close the setup hotspot.","새 Wi-Fi 이름과 비밀번호를 보관하세요. 저장하면 설치용 Wi-Fi가 닫힙니다.")}</p>
-<form method="post"><input type="hidden" name="proof" value="{self.server.nonce}">
+<form method="post" id="setup-form"><input type="hidden" name="proof" value="{self.server.nonce}">
 <label>{label("Wi-Fi name","사용할 Wi-Fi 이름")}<input name="ssid" required maxlength="32" value="Cortex-Remote-{secrets.token_hex(2)}"></label>
 <label>{label("Wi-Fi password","새 Wi-Fi 비밀번호")}<input name="wifi" required minlength="8" maxlength="63" value="{secrets.token_hex(8)}"></label>
-{copy_controls(URL+"/")}
+{copy_controls(REMOTE)}
 <p>{label("On the new Wi-Fi, open the link shown after saving.", "새 Wi-Fi에 연결한 뒤 저장 완료 화면의 링크를 여세요.")}</p><button>{label("Save and start hotspot","저장하고 개인 핫스팟 시작")}</button></form>""")
 
     def do_POST(self):
@@ -97,6 +102,7 @@ class Setup(BaseHTTPRequestHandler):
             cfg = {k:values[k][0] for k in ("ssid","wifi")}
             if cfg["ssid"] == "Cortex-Remote-Setup":
                 raise ValueError("설치용 Wi-Fi와 다른 이름을 입력하세요.")
+            cfg["language"] = "ko" if values.get("language") == ["ko"] else "en"
             cfg.update(key=secrets.token_urlsafe(18), url=URL, revision=secrets.token_hex(8))
             write_config(self.server.config, cfg)
         except (KeyError, ValueError):
@@ -104,8 +110,7 @@ class Setup(BaseHTTPRequestHandler):
         ssid = cfg["ssid"]
         self.page(f'<h1>{label("Setup complete", "설정 완료")}</h1>'
                   f'<p>{label(f"Connect to {ssid}, then open and bookmark the remote.", f"{ssid}에 연결한 뒤 리모트를 열어 즐겨찾기에 추가하세요.")}</p>'
-                  + copy_controls(URL+"/") + f'<a href="{URL}/">{label("Open Cortex Remote","Cortex Remote 열기")}</a>'
-                  + f'<details><summary>{label("External Wi-Fi access key", "외부 Wi-Fi 접속 키")}</summary><code>{cfg["key"]}</code></details>')
+                  + copy_controls(REMOTE) + f'<a href="{REMOTE}">{label("Open Cortex Remote","Cortex Remote 열기")}</a>')
 
 
 def enroll(path):

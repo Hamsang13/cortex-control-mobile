@@ -78,6 +78,8 @@ with socket.socket(socket.AF_UNIX) as s:
           "--dhcp-range=192.168.43.20,192.168.43.50,1h","--pid-file=/tmp/qa-dns.pid",
           "--dhcp-leasefile=/tmp/qa-phone.leases")
     assert "ssids" in call("scan")
+    assert not call("status")["autoWifi"]
+    assert call("automatic",enabled=True)["autoWifi"]
     first=call("join",ssid="QA-Phone",password="testphone123")
     wait(lambda:call("status")["phase"]=="trial")
     assert "error" in call("confirm",ticket="wrong")
@@ -88,6 +90,13 @@ with socket.socket(socket.AF_UNIX) as s:
     wait(lambda:call("status")["phase"]=="idle")
     assert "ssid Cortex-QA" in subprocess.check_output(["iw","dev","wlan0","info"],text=True)
     phone("wpa_cli","-p","/tmp/qa-phone-ctrl","-iwlan1","enable_network","0")
+    wait(lambda:call("status")["phase"]=="connected")
+    assert call("status")["autoWifi"]
+    call("offline")
+    wait(lambda:call("status")["phase"]=="idle")
+    assert not call("status")["autoWifi"]
+    call("forget")
+    call("automatic",enabled=True)
     second=call("join",ssid="QA-Phone",password="testphone123")
     assert second["ticket"] != first["ticket"]
     wait(lambda:call("status")["phase"]=="trial")
@@ -116,7 +125,8 @@ def main():
     form = urllib.parse.urlencode(dict(proof=nonce,ssid="Cortex-QA",wifi=secrets.token_hex(8))).encode()
     complete = urllib.request.urlopen(BASE+"/",form,timeout=5).read()
     key = json.loads(CONFIG.read_text())["key"]
-    assert key.encode() in complete
+    assert key and key.encode() not in complete
+    assert b'.local:8765/' in complete
     def api(path, content=b"{}"):
         req=urllib.request.Request(BASE+"/api/"+path,content,{"X-QC-Key":key})
         return json.load(urllib.request.urlopen(req,timeout=30))

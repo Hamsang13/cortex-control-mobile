@@ -17,6 +17,56 @@ LOCK = Lock()
 PROFILE = "QC-Pedalboard"
 
 
+def remote_url(config):
+    return f"http://{socket.gethostname().lower()}.local:{address(config['url'])[1]}"
+
+
+class BrowserRegistry:
+    """Remember a browser by a random cookie. Persist only its keyed digest."""
+    def __init__(self, directory, key):
+        self.path = directory / "remembered-browsers.json"
+        self.key = key.encode()
+        self.lock = Lock()
+        try:
+            self.entries = json.loads(self.path.read_text(encoding="utf8"))
+        except (FileNotFoundError, ValueError):
+            self.entries = {}
+
+    def digest(self, token):
+        return hmac.digest(self.key, token.encode(), "sha256").hex()
+
+    def identify(self, token):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            return None
+        digest = self.digest(token)
+        with self.lock:
+            return next((i for i,e in self.entries.items() if hmac.compare_digest(e["digest"], digest)), None)
+
+    def update(self, name=None, remove=None):
+        with self.lock:
+            entries = self.entries.copy()
+            token = None
+            if remove is not None:
+                entries.pop(remove, None)
+            else:
+                if not isinstance(name, str) or not 1 <= len(name.strip()) <= 64:
+                    raise ValueError("Enter a browser name (1–64 characters).")
+                token = secrets.token_urlsafe(32)
+                entries[secrets.token_hex(8)] = dict(name=name.strip(), digest=self.digest(token))
+            with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, encoding="utf8", delete=False) as f:
+                json.dump(entries, f)
+            try:
+                os.replace(f.name, self.path)
+            finally:
+                Path(f.name).unlink(missing_ok=True)
+            self.entries = entries
+            return token
+
+    def browsers(self):
+        with self.lock:
+            return [dict(id=i,name=e["name"]) for i,e in self.entries.items()]
+
+
 def hotspot_ip():
     try:
         pid = int(Path("/run/nm-dnsmasq-wlan0.pid").read_text())
@@ -48,7 +98,7 @@ def hotspot_request(local, peer, host, origin):
 def external_wifi(config, data):
     import socket
     action = data.get("action")
-    if action not in ("status", "scan", "confirm", "join", "forget", "offline"):
+    if action not in ("status", "scan", "confirm", "join", "forget", "offline", "automatic"):
         raise ValueError("지원하지 않는 네트워크 요청입니다.")
     if not config or not Path("/run/cortex-network/control.sock").exists():
         if action == "status":
@@ -62,8 +112,8 @@ def external_wifi(config, data):
             result = json.loads(reader.readline(256 * 1024 if action == "scan" else 4096))
     if "error" in result:
         raise ValueError("리모트 디바이스 네트워크 요청을 완료하지 못했습니다. 연결 상태를 확인하세요.")
-    if action == "offline":
-        result.update(url=config["url"].rstrip("/"), proof=boot_proof(config))
+    if action == "offline" or (action == "automatic" and result.get("phase") == "offline-pending"):
+        result.update(url=remote_url(config), proof=boot_proof(config))
     if action == "join":
         result.update(url=f"http://{result['host']}:{address(config['url'])[1]}", accessKey=config["key"], proof=boot_proof(config))
     if action == "confirm":
@@ -162,6 +212,22 @@ def read_config(path):
 
 def boot_proof(config):
     return hmac.digest(config["key"].encode(), ("reconnect:" + config["revision"]).encode(), "sha256").hex()
+
+
+def settings_language(path, data):
+    if path is None:
+        return {"available": False}
+    with LOCK:
+        config = read_config(path)
+        language = config.get("language")
+        if "value" in data or ("initial" in data and language is None):
+            language = data.get("value", data.get("initial"))
+            if language not in ("ko", "en"):
+                raise ValueError("Invalid language")
+            if language != config.get("language"):
+                config["language"] = language
+                write_config(path, config)
+        return {"available": True, "language": language}
 
 
 def pi_request(path, data, save):

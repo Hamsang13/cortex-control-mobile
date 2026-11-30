@@ -1,7 +1,7 @@
-import {useState} from "react";
+import {useEffect,useRef,useState} from "react";
 
 const storageKey = "cortex.settings.language";
-const labels = [["연결 방식", "Connection"],
+const labels = [["리모트 추가 기능","Remote extras"],["연결 방식", "Connection"],
   ["리모트 디바이스", "Remote device"],
   ["온라인 앱 업데이트", "Online app update"],
   ["오프라인 앱 업데이트", "Offline app update"],
@@ -16,10 +16,14 @@ const labels = [["연결 방식", "Connection"],
   ["Bluetooth 기기", "Bluetooth device"],
   ["리모트 HTTPS 주소", "Remote HTTPS address"],
   ["Bluetooth 연결 열기", "Open Bluetooth connection"],
+  ["저장한 Wi-Fi에 자동 연결", "Automatically connect to saved Wi-Fi"],
+  ["개인 핫스팟을 사용합니다. 저장한 Wi-Fi 정보는 유지됩니다.", "Use the private hotspot and keep saved Wi-Fi networks."],
   ["Wi-Fi 이름", "Wi-Fi name"],
   ["외부 Wi-Fi", "External Wi-Fi"],
   ["리모트 주소", "Remote address"],
   ["외부 Wi-Fi 설정은 리모트 디바이스 네트워크 서비스에 연결하면 사용할 수 있습니다.", "Connect to the remote device network service to configure external Wi-Fi."],
+  ["저장한 Wi-Fi가 보이면 자동 연결하고, 끊기면 오프라인 모드로 돌아갑니다.", "When the saved Wi-Fi is available, the remote device connects automatically. If it disconnects, the device returns to offline mode."],
+  ["외부 Wi-Fi에 연결하고 ‘연결 유지’를 누르면 다음부터 자동으로 전환합니다.", "Join an external Wi-Fi network and select Keep connection to switch automatically in the future."],
   ["주변 Wi-Fi", "Nearby Wi-Fi"],
   ["네트워크 선택", "Select a network"],
   ["이름 직접 입력", "Enter network name manually"],
@@ -132,16 +136,46 @@ const labels = [["연결 방식", "Connection"],
   ["설치 시 표시된 키 포함 주소로 여세요.", "Open the link with the access key provided during setup."],
   ["리모트 디바이스와의 네트워크 연결을 확인해 주세요.", "Check your network connection to the remote device."],
   ["언어", "Language"]];
+labels.push(["일부 프리셋 폴더를 읽지 못했습니다.","Some preset folders could not be read."],["기존 접속 키","Existing access key"],["연결","Connect"],
+  ["리모트 디바이스의 개인 Wi-Fi에 연결한 뒤 고정 주소로 다시 여세요.","Join the device Wi-Fi and reopen its fixed address."],
+  ["개인 Wi-Fi에서 이 브라우저를 등록하거나 기존 접속 키로 여세요.","Register this browser on the device Wi-Fi or open your existing access-key link."],
+  ["캡처 폴더를 읽지 못했습니다.","Capture folders could not be loaded."],
+  ["캡처 목록을 읽지 못했습니다.","The capture list could not be loaded."],
+  ["마지막 검사","Last checked"],["미확인","Unverified"],["활성화 불가","Could not enable"]);
 const english = new Map(labels);
 const korean = new Map(labels.map(([ko,en])=>[en,ko]));
 
-export function useSettingsLanguage() {
-  const [language,setLanguage] = useState(()=>{
-    try { return localStorage.getItem(storageKey)==="ko" ? "ko" : "en" } catch { return "en" }
-  });
+function storedLanguage(key) {
+  try {return localStorage.getItem(key)} catch {return null}
+}
+export function useSettingsLanguage(api) {
+  const pendingKey=storageKey+".pending";
+  const [language,setLanguage]=useState(()=>storedLanguage(storageKey)==="ko"?"ko":"en");
+  const pending=useRef(storedLanguage(pendingKey)), sequence=useRef(0), queue=useRef(Promise.resolve());
+  function sync() {
+    const id=++sequence.current;
+    queue.current=queue.current.then(async ()=>{
+      if(id!==sequence.current)return;
+      const local=storedLanguage(storageKey);
+      const data=pending.current?{value:pending.current}:local?{initial:local}:{};
+      const state=await api("settings-language",data);
+      if(id!==sequence.current || !state.available || !["ko","en"].includes(state.language))return;
+      pending.current=null;
+      setLanguage(state.language);
+      try {localStorage.setItem(storageKey,state.language);localStorage.removeItem(pendingKey)} catch {}
+    }).catch(()=>{ /* Keep the local selection until the device is reachable. */ });
+  }
+  useEffect(()=>{
+    sync();
+    window.addEventListener("online",sync);
+    window.addEventListener("focus",sync);
+    return ()=>{sequence.current++;window.removeEventListener("online",sync);window.removeEventListener("focus",sync)};
+  },[api]);
   function changeLanguage(value) {
     setLanguage(value);
-    try {localStorage.setItem(storageKey,value)} catch {}
+    pending.current=value;
+    try {localStorage.setItem(storageKey,value);localStorage.setItem(pendingKey,value)} catch {}
+    sync();
   }
   function t(text) {
     return (language==="ko"?korean:english).get(text) ?? text;

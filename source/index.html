@@ -193,7 +193,21 @@
         height: 46px;
         flex: none;
       }
+      .model-origin-hint {
+        position:absolute; right:0; top:calc(100% + 4px); z-index:5; pointer-events:none;
+        max-width:100%; padding:4px 9px; border:1px solid #444844; border-radius:5px;
+        background:#272a28; color:#f5f5f5; font-size:12px; line-height:1.35; overflow-wrap:anywhere;
+      }
+      .model-origin-hint {display:flex; align-items:center; gap:7px}
+      .model-origin-hint .model-photo {flex:0 0 38px; width:38px; height:38px}
+      .model-origin-hint small {color:#b5bcb7; margin-right:4px}
+      .model-origin-hint .model-photo + span small {display:block}
+      .model-photo-credits {margin-top:12px; font-size:12px}
+      .model-photo-credits summary {cursor:pointer}
+      .model-photo-credits ul {padding-left:1.2em}
+      .model-photo-credits a {color:inherit}
       .bar {
+        position:relative;
         flex-wrap: wrap;
       }
       .preset {

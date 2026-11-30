@@ -1,6 +1,8 @@
+import {ModelPhotoCredits} from "./ModelPhoto";
 import {useQueuedSettings} from "./useQueuedSettings";
 import SaveIcon from "./SaveIcon";
-import ConnectionChoice from "./ConnectionChoice";
+import {remoteFeatures} from "./remoteFeatures";
+import ConnectionChoice,{BrowserSettings} from "./ConnectionChoice";
 import {bluetoothMode} from "./bleTransport";
 import OfflineUpdate from "./OfflineUpdate";
 import {watchPiRestart} from "./piReconnect";
@@ -28,6 +30,7 @@ const groups = [
 ];
 
 const pageHelp = {
+  "리모트 추가 기능": ["이 브라우저에서 사용할 Cortex Remote 추가 기능을 선택합니다.", "Choose which Cortex Remote extras to use in this browser."],
   Brightness: ["화면과 풋스위치 LED 밝기를 조절합니다. 프리셋·씬·스톰프 스위치는 각 모드에서 비활성 LED에 ‘어두운 LED’ 밝기를 적용할지 정합니다.", "Adjust the screen and footswitch LED brightness. The Preset, Scene and Stomp switches choose which modes use the Dimmed LEDs level for inactive footswitches."],
   "Master Volume": ["본체 마스터 볼륨 노브로 음량을 조절할 출력을 선택합니다.", "Choose which outputs follow the master volume knob on the Quad Cortex."],
   "Global Bypass": ["그리드의 각 행에서 캐비넷 또는 IR 블록을 일괄 바이패스합니다.", "Choose which grid rows bypass their cabinet or impulse response blocks."],
@@ -110,7 +113,7 @@ function PiForm({initial,api,t,language}) {
     <button disabled={busy}><SaveIcon size={15}/>{t("접속 설정 저장")}</button><p role="status">{message}</p></form>
 }
 
-export default function DeviceSettings({api,online,close,network,onNetwork,settingsLanguage}){
+export default function DeviceSettings({api,online,close,network,onNetwork,settingsLanguage,features,changeFeature}){
   const {language,changeLanguage,t}=settingsLanguage;
   const [page,setPage]=useState("연결 방식"),[values,setValues]=useState(null),[pi,setPi]=useState(null);
   const [error,setError]=useState(""),[retry,setRetry]=useState(0);
@@ -129,17 +132,18 @@ export default function DeviceSettings({api,online,close,network,onNetwork,setti
       return api("device-settings").catch(()=>{setValues(null)});
     });
   function save(key,value){setError("");return edits.enqueue([[key,value]])}
-  const pages=[...groups.map(([name])=>name), "연결 방식", "리모트 디바이스","Language"];
+  const pages=[...groups.map(([name])=>name), "연결 방식", "리모트 디바이스","리모트 추가 기능","Language"];
   return <dialog ref={dialog} className="settings-dialog" onCancel={close} lang={language} aria-label={t("Device Settings")}
     onClick={e=>{if(e.target===dialog.current)close()}}>
     <div className="settings-card"><div className="settings-title">{t("Device Settings")}<button aria-label={t("설정 닫기")} onClick={close}>×</button></div>
       <div className="settings-body"><div className="settings-list">{pages.map(name=>
         <button key={name} aria-pressed={page===name} onClick={()=>setPage(name)}>{t(name)}</button>)}</div>
         <section className={page==="리모트 디바이스" ? "pi-settings-page" : undefined}><SettingsHeading key={page} {...{page,pages,setPage,t,language}}/>
-          {page==="Language"?<label className="setting-field">{t("Language")}<select value={language} onChange={e=>changeLanguage(e.target.value)}><option value="en">English</option><option value="ko">한국어</option></select></label>:page==="연결 방식"?<ConnectionChoice t={t} language={language} api={api} pi={pi} network={network} onNetwork={onNetwork}/>: page==="리모트 디바이스"?pi?.available?<><PiForm t={t} language={language} initial={pi} api={api}/><OfflineUpdate t={t} api={api}/></>:piError?<p role="alert">{t("리모트 디바이스 설정을 읽을 수 없습니다. 리모트 디바이스에서 실행 중인 Cortex Remote에 접속하세요.")} <button onClick={()=>setPiRetry(v=>v+1)}>{t("다시 읽기")}</button></p>:pi?<p>{t("핫스팟 이름·비밀번호와 리모트 주소·접속 키는 리모트 디바이스에서 실행 중인 Cortex Remote에 접속하면 변경할 수 있습니다.")}</p>:<p role="status">{t("리모트 디바이스 설정을 읽는 중입니다.")}</p>:
+          {page==="리모트 추가 기능"?remoteFeatures.map(([id,ko,en])=><label key={id} className="setting-field"><span>{language==="ko"?ko:en}</span><input type="checkbox" role="switch" checked={features[id]} disabled={id==="modelPhoto" && !features.modelHint} onChange={e=>changeFeature(id,e.target.checked)}/></label>):page==="Language"?<label className="setting-field">{t("Language")}<select value={language} onChange={e=>changeLanguage(e.target.value)}><option value="en">English</option><option value="ko">한국어</option></select></label>:page==="연결 방식"?<ConnectionChoice t={t} language={language} api={api} pi={pi} network={network} onNetwork={onNetwork}/>: page==="리모트 디바이스"?pi?.available?<><BrowserSettings api={api} language={language}/><PiForm t={t} language={language} initial={pi} api={api}/><OfflineUpdate t={t} api={api}/></>:piError?<p role="alert">{t("리모트 디바이스 설정을 읽을 수 없습니다. 리모트 디바이스에서 실행 중인 Cortex Remote에 접속하세요.")} <button onClick={()=>setPiRetry(v=>v+1)}>{t("다시 읽기")}</button></p>:pi?<p>{t("핫스팟 이름·비밀번호와 리모트 주소·접속 키는 리모트 디바이스에서 실행 중인 Cortex Remote에 접속하면 변경할 수 있습니다.")}</p>:<p role="status">{t("리모트 디바이스 설정을 읽는 중입니다.")}</p>:
             !online?<p>{t("Quad Cortex를 USB로 연결하세요.")}</p>:values?
             groups.find(([name])=>name===page)[1].map(item=><Setting t={t} key={item[0]} item={item} value={edits.draft[item[0]]??values[item[0]]} save={save}/>):
             !error&&<p role="status">{t("본체 설정 읽는 중…")}</p>}
-          {error&&page!=="Language"&&page!=="리모트 디바이스"&&page!=="연결 방식"&&<p role="alert">{error} <button onClick={()=>setRetry(v=>v+1)}>{t("다시 읽기")}</button></p>}
+          {page==="리모트 추가 기능" && <ModelPhotoCredits language={language}/>}
+          {error&&page!=="리모트 추가 기능"&&page!=="Language"&&page!=="리모트 디바이스"&&page!=="연결 방식"&&<p role="alert">{error} <button onClick={()=>setRetry(v=>v+1)}>{t("다시 읽기")}</button></p>}
         </section></div></div></dialog>
 }

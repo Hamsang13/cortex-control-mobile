@@ -55,7 +55,7 @@ class Welcome(Setup):
             return self.redirect(f"http://{ip}:8765/")
         config = json.loads(self.server.config.read_text())
         port = urlsplit(config["url"]).port
-        base = f"http://{ip}:{port}/"
+        base = f"http://{socket.gethostname().lower()}.local:{port}/"
         checked = "checked" if pref and pref.exists() else ""
         self.page(f"""<h1>{label("Open Cortex Remote","Cortex Remote 열기")}</h1>
 {copy_controls(base)}

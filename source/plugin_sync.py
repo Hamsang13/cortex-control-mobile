@@ -175,26 +175,29 @@ def probe_plugins(editor, request, report):
             final = editor.snapshot()
             if final["identity"] != original["identity"] or final["scene"] != original["scene"]:
                 raise ValueError("원래 프리셋과 씬을 확인할 수 없습니다.")
-    return dict(deviceKey=editor.device_key, owned=owned, inactive=inactive, unknown=unknown)
+    from time import time
+    return dict(deviceKey=editor.device_key, owned=owned, inactive=inactive, unknown=unknown, checkedAt=int(time()))
 
 
-def save_snapshot(data, directory):
+def save_snapshot(data, directory, *, probe=False):
     import tempfile
     key, owned = data.get("deviceKey"), data.get("owned")
     if not isinstance(key,str) or not re.fullmatch("[a-f0-9]{64}",key) or not isinstance(owned,list) or any(not isinstance(i,str) or i not in NAMES for i in owned):
         raise ValueError("잘못된 플러그인 목록입니다.")
     directory.mkdir(parents=True,exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w",encoding="utf8",dir=directory,delete=False) as f:
-        json.dump(sorted(set(owned)),f)
+        json.dump(({k:data[k] for k in ("owned","inactive","unknown","checkedAt")} if probe else sorted(set(owned))),f)
     Path(f.name).replace(directory / (key+".json"))
     return {"deviceKey":key,"owned":owned}
 
 
-def load_snapshot(key,directory):
+def load_plugin_status(key,directory):
+    defaults = dict(owned=None, inactive=[], unknown=[], checkedAt=None)
     if not isinstance(key,str) or not re.fullmatch("[a-f0-9]{64}",key):
-        return None
+        return defaults
     path=directory / (key+".json")
-    return json.loads(path.read_text(encoding="utf8")) if path.is_file() else None
+    value=json.loads(path.read_text(encoding="utf8")) if path.is_file() else None
+    return defaults | (value if isinstance(value, dict) else {"owned": value})
 
 
 if __name__ == "__main__":
