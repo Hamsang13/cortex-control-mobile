@@ -79,11 +79,11 @@ export async function connectBluetooth(password, disconnected) {
   }
 }
 
-export function bluetoothApi(action, body, onProgress) {
+export function bluetoothApi(action, body, onProgress, current=()=>true) {
   const active=session;
   if (!active) return Promise.reject(Error("Bluetooth 연결이 필요합니다."));
   const result=active.queue.then(()=>{
-    if (session!==active) throw Error("Bluetooth 연결이 끊겼습니다.");
+    if (session!==active || !current()) throw Error("Bluetooth 연결이 끊겼습니다.");
     return transfer(active,action,body,onProgress);
   });
   active.queue=result.catch(()=>{});

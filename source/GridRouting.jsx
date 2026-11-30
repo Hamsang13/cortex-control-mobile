@@ -43,7 +43,7 @@ export function Port({side, row, value, name, branched, indicator, open, selecte
   </button>;
 }
 
-export function GridRouting({state,disabled,commit,open,selection,pair}) {
+export function GridRouting({state,disabled,commit,open,selection,pair,singleRow=null}) {
   const [drag,setDrag] = useState(null);
   const pointer = useRef(null);
   const wire = useRef(null);
@@ -57,7 +57,7 @@ export function GridRouting({state,disabled,commit,open,selection,pair}) {
   },[]);
   const {width,port}=layout, step=(width-2*port)/8;
   const gapX=gap=>port+gap*step;
-  const first = pair ?? 0, count = pair == null ? 4 : 2;
+  const first = singleRow ?? pair ?? 0, count = singleRow!=null ? 1 : pair == null ? 4 : 2;
   useEffect(()=>{
     const board=wire.current.closest(".board");
     let hold=null, suppress=false;

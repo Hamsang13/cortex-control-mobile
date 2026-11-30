@@ -17,6 +17,9 @@ PI_CONFIG = json.loads(os.environ["QC_RUNNING_CONFIG"]) if "QC_RUNNING_CONFIG" i
 PORT = address(PI_CONFIG["url"])[1] if PI_CONFIG else 8765
 TOKEN = PI_CONFIG.get("key") or os.environ.get("QC_WEB_KEY") or secrets.token_urlsafe(18)
 BROWSERS = BrowserRegistry(PI_PATH.parent, TOKEN) if PI_PATH else None
+LOOPER_DEFAULT = [3,4,5,6,0,1,7,2]
+LOOPER_CC = {"duplicate":49, "oneShot":50, "halfSpeed":51, "punch":52, "record":53,
+             "play":54, "reverse":55, "undoRedo":56}
 USB = ThreadPoolExecutor(max_workers=1)
 DIRECTORY = ThreadPoolExecutor(max_workers=1)
 connection = None
@@ -30,6 +33,7 @@ from demo import Demo
 editor = Demo() if DEMO else None
 DLL_HANDLE = None
 browse_only = "--browse" in sys.argv
+usb_session = secrets.token_hex(12)
 warm_snapshot = None
 preview_stamp = None
 cache_dir = Path(os.environ.get("QC_DATA_DIR", ROOT)) / ".device-library"
@@ -61,6 +65,8 @@ def setup():
 
 
 def disconnect():
+    global usb_session
+    usb_session = secrets.token_hex(12)
     global connection, editor, tuner_meter, live_meters
     if connection is not None:
         client, connection, editor = connection, None, None
@@ -116,6 +122,8 @@ def ensure_usb_session():
 
 def device_request(action, data):
     global connection, editor, browse_only, tuner_meter, live_meters, warm_snapshot, preview_stamp
+    if "usbSession" in data and data["usbSession"] != usb_session:
+        raise ValueError("USB connection changed")
     if action == "live" and data.get("checkUsb") and not (DEMO or browse_only or usb_attached()):
         warm_snapshot = None
         if connection is not None:
@@ -128,7 +136,7 @@ def device_request(action, data):
         stamp, snapshot = warm_snapshot
         warm_snapshot = None
         if action == "live" and perf_counter() - stamp < .85:
-            return snapshot
+            return dict(snapshot, usbSession=usb_session)
     try:
         if action == "release":
             if DEMO:
@@ -171,6 +179,10 @@ def device_request(action, data):
             cached = cache_dir / "capture-layout.json"
             if cached.exists():
                 return json.loads(cached.read_text(encoding="utf8"))
+        if connection is not None and connection._t.device_lost is not None:
+            disconnect()
+        if action == "live" and data.get("knownSession") != usb_session:
+            data = dict(data, known=None)
         if editor is None:
             ensure_usb_session()
             try:
@@ -179,13 +191,163 @@ def device_request(action, data):
             except TimeoutError as exc:
                 # A model catalog timeout must not tear down a healthy meter session.
                 raise ValueError("모델 정보를 기다리고 있습니다.") from exc
+        if "usbSession" in data and data["usbSession"] != usb_session:
+            raise ValueError("USB connection changed")
         try:
+            if action == "ir-library":
+                if DEMO:
+                    return {"entries": []}
+                group = data.get("group", "library")
+                if group not in ("library", "user", "recent", "favorites"):
+                    raise ValueError("Unknown IR folder")
+                q = connection
+                entries = q.list_irs(folder=q.USER_IRS if group == "user" else None, timeout=5)
+                if group in ("recent", "favorites"):
+                    items = q.recents(timeout=3).items if group == "recent" else q.favorites(timeout=3, attempts=1)
+                    names = {item.name for item in items if item.folder_key in (q.IR_LIBRARY, q.USER_IRS)}
+                    entries = [e for e in entries if e.key in names or e.name in names]
+                editor.ir_entries.update((e.key, e) for e in entries)
+                return {"entries": [{"key": e.key, "name": e.name, "date": e.date,
+                                     "timestamp": e.date_ms_since_epoch} for e in entries]}
+            if action == "block-meter":
+                row,col,idx=data.get("row"),data.get("col"),data.get("index")
+                grid=editor.grid or {}
+                block=next((b for b in grid.get("blocks",[]) if (b["row"],b["col"])==(row,col)),None)
+                if grid.get("identity")!=data.get("identity") or not block or not any(p["index"]==idx and p["type"]=="grMeter" for p in block["params"]):
+                    raise ValueError("Meter selection changed")
+                if DEMO:return {"value":None}
+                frames=live_meters
+                from time import monotonic
+                from pyquadcortex.client import pa
+                now=monotonic()
+                with frames.lock:
+                    last=frames.block_subscriptions.get((row,col),0)
+                    sample=frames.block_levels.get((row,col,idx))
+                    if now-last>2:frames.block_subscriptions[row,col]=now
+                if now-last>2:
+                    t=connection._t
+                    t.send(pa.GridModelMeterMessage(request_id=t.next_request_id(),row=row,column=col))
+                return {"value":sample[1] if sample and sample[0]>=now-.5 else None}
+            if action in ("looper-state","looper-action","looper-layout","looper-swap"):
+                grid = editor.grid or {}
+                if grid.get("identity") != data.get("identity") or not any(
+                    b["model"] == 27000 and (b["row"], b["col"]) == (data.get("row"), data.get("col"))
+                    for b in grid.get("blocks", [])
+                ):
+                    raise ValueError("Select the current Looper X block")
+                if action in ("looper-layout","looper-swap"):
+                    order = list(getattr(editor, "loop_order", LOOPER_DEFAULT) if DEMO else connection.settings().looper_stomp_assignments)
+                    if sorted(order) != list(range(8)):
+                        raise ValueError("Unknown Looper X footswitch layout")
+                    if action == "looper-swap":
+                        a, b = data.get("source"), data.get("destination")
+                        if order != data.get("previous") or any(type(i) is not int or not 0 <= i < 8 for i in (a,b)):
+                            raise ValueError("Looper X footswitch layout changed")
+                        order[a],order[b] = order[b],order[a]
+                        if DEMO:
+                            editor.loop_order = order
+                        else:
+                            connection.update_settings(looper_stomp_assignments=order)
+                            if list(connection.settings().looper_stomp_assignments) != order:
+                                raise ValueError("Quad Cortex did not confirm the assignment")
+                    return {"order":order}
+                if action == "looper-action":
+                    control = data.get("control")
+                    release = data.get("release") is True
+                    if control not in LOOPER_CC or (release and control not in ("record","punch")):
+                        raise ValueError("Unknown looper control")
+                progress = None
+                flags = {}
+                if DEMO:
+                    if getattr(editor, "loop_grid", None) is not grid:
+                        editor.loop_grid, editor.loop_state = grid, 1
+                        editor.loop_recorded = False
+                        editor.loop_layers = 0
+                        editor.loop_flags = dict(reverse=False, halfSpeed=False, oneShot=False, redoAvailable=False, duplicate=False,punch=False)
+                    if action == "looper-action":
+                        if release:
+                            mode = 16 if control=="punch" else 14 if editor.loop_state==6 else 13
+                            block = next(b for b in grid["blocks"] if b["model"]==27000)
+                            param = next(p for p in block["params"] if p["index"]==mode)
+                            if not param["values"][editor.scene]:
+                                if control=="punch":
+                                    editor.loop_flags["punch"] = False
+                                elif editor.loop_state in (4,6):
+                                    editor.loop_state = 2
+                        elif control == "record":
+                            if editor.loop_state not in (4,6):
+                                editor.loop_layers += 1
+                                editor.loop_flags["redoAvailable"] = False
+                            editor.loop_state = 2 if editor.loop_state in (4,6) else 6 if editor.loop_recorded else 4
+                            editor.loop_recorded = True
+                        elif control == "undoRedo":
+                            if editor.loop_flags["redoAvailable"]:
+                                editor.loop_layers += 1
+                                editor.loop_flags["redoAvailable"] = False
+                            elif editor.loop_layers:
+                                editor.loop_layers -= 1
+                                editor.loop_flags["redoAvailable"] = True
+                            editor.loop_recorded = editor.loop_layers > 0
+                            if not editor.loop_recorded:
+                                editor.loop_state = 1
+                        elif control in editor.loop_flags:
+                            editor.loop_flags[control] = not editor.loop_flags[control]
+                        elif control == "play" and editor.loop_recorded:
+                            editor.loop_state = 1 if editor.loop_state == 2 else 2
+                    flags = dict(editor.loop_flags, undoCount=editor.loop_layers)
+                    state = editor.loop_state
+                elif action == "looper-state":
+                    from pyquadcortex.client import pa
+                    target = (data["identity"],data["row"],data["col"])
+                    frames = live_meters
+                    with frames.lock:
+                        changed = frames.looper_target != target
+                        if changed:
+                            if frames.looper_target is not None:
+                                frames.looper.Clear()
+                            frames.looper_target = target
+                        status = pa.LooperStatus()
+                        status.CopyFrom(frames.looper)
+                    if changed:
+                        t = connection._t
+                        t.send(pa.LooperMessage(action=pa.MessageAction.READ,request_id=t.next_request_id(),update_type=0))
+                    state = status.state
+                    if state:
+                        flags["availableSeconds"] = status.free_samples / 96000
+                    if state:
+                        flags["loopSeconds"] = status.loop_length / 96000
+                    for field, key in (("in_reverse","reverse"), ("half_speed","halfSpeed"),
+                                       ("one_shot","oneShot"), ("redo_available","redoAvailable")):
+                        if state:
+                            flags[key] = bool(getattr(status, field))
+                    if state:
+                        flags["punch"] = state == 10
+                        flags["duplicate"] = state == 9
+                    if state:
+                        flags["undoCount"] = status.undo_count
+                    if state and 0 <= status.progress <= 1:
+                        progress = status.progress
+                else:
+                    from utilities import send_looper_cc
+                    if str(connection.read_current_preset().hash) != data["identity"]:
+                        raise ValueError("Preset changed")
+                    settings = connection.settings()
+                    if not settings.midi_over_usb or not 1 <= settings.midi_channel <= 16:
+                        raise ValueError("Check MIDI over USB and MIDI channel in Device Settings")
+                    try:
+                        send_looper_cc(settings.midi_channel, LOOPER_CC[control], 0 if release else 127)
+                    except OSError as exc:
+                        raise ValueError(str(exc)) from exc
+                    return {}
+                return {**flags, "progress": progress, "label": {1:"Ready",2:"Playing",4:"Recording",5:"Armed",6:"Overdubbing",9:"Duplicating",10:"Punching In"}.get(state,"—")}
             result = editor.request(action, data)
+            if isinstance(result, dict) and (action == "live" or "blocks" in result):
+                result["usbSession"] = usb_session
             if action == "live" and not DEMO and not hasattr(editor, "boot_read"):
                 start_directory_read(editor, initial=True)
                 start_directory_read(editor)
         except TimeoutError as exc:
-            if action in ("device-settings","device-set","io-settings","io-set","cpu", "tuner", "global-tempo", "set-tempo", "master-volume", "master-state", "toolbar", "undo", "redo"):
+            if action in ("looper-state","looper-action","looper-layout","looper-swap","device-settings","device-set","io-settings","io-set","cpu", "tuner", "global-tempo", "set-tempo", "master-volume", "master-state", "toolbar", "undo", "redo"):
                 raise ValueError("본체에서 유틸리티 응답이 지연되었습니다.") from exc
             raise
         if not DEMO and isinstance(result, dict) and "rev" in result and "blocks" in result:

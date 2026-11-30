@@ -1,3 +1,8 @@
+import IRPanel from "./IRPanel";
+import MultivoicerPanel from "./MultivoicerPanel.jsx";
+import GraphicPanel,{isGraphicEQ} from "./GraphicPanel.jsx";
+import ParametricPanel from "./ParametricPanel.jsx";
+import SynthPanel from "./SynthPanel.jsx";
 import {useRemoteFeatures} from "./remoteFeatures";
 import {ModelPhoto} from "./ModelPhoto";
 import originalModels from "./original-models.json";
@@ -33,6 +38,8 @@ const styles = [
   [/delay/i, "〽", "#00dfcd"],
   [/reverb/i, "◇", "#00dfcd"],
   [/pitch/i, "♯", "#f8ca4c"],
+  [/morph/i, "∿", "#ff8400"],
+  [/synth/i, "♬", "#db4058"],
   [/filter|wah/i, "≋", "#5a98d8"],
 ];
 function style(category) {
@@ -59,7 +66,7 @@ function Icon({ category, name = "", plugin, rail = false, selected = false }) {
     ? "doubler"
     : /multivoicer/i.test(name)
       ? "multivoicer"
-      : /bit crush/i.test(name)
+      : /bit[ -]?crush/i.test(name)
         ? "bitcrusher"
         : null;
   const key = special || map[cat] || cat;
@@ -97,8 +104,14 @@ const accessHints = {
   "shared-network":"개인 Wi-Fi에서 이 브라우저를 등록하거나 기존 접속 키로 여세요.",
   "key-required":"설치 시 표시된 키 포함 주소로 여세요.",
 };
+let performanceLocked = false, transportGeneration = 0;
+const loadIRLibrary = group => api("ir-library",{group});
 async function api(action, body = {}, onProgress) {
-  if (bluetoothMode) return bluetoothApi(action,body,onProgress);
+  if (performanceLocked && ["master-volume","device-set","io-set","plugin-refresh","undo","redo"].includes(action)) throw new Error("Performance lock");
+  if (bluetoothMode) {
+    const generation=transportGeneration;
+    return bluetoothApi(action,body,onProgress,()=>generation===transportGeneration);
+  }
   const response = await fetch("/api/" + action, {
     method: "POST",
     headers: {
@@ -302,12 +315,33 @@ function BlockPower({block,scene,disabled,action}) {
     <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2v10M6.2 5.5a9 9 0 1 0 11.6 0"/></svg>
   </button>;
 }
+function displayNumber(p,v){
+  const [xs,ys]=p.points||[[],[]];
+  if(xs.length>1 && xs.length===ys.length){
+    const j=xs.findIndex(x=>x>=v);
+    if(j<=0)return ys[j===0?0:ys.length-1];
+    return ys[j-1]+(ys[j]-ys[j-1])*(v-xs[j-1])/(xs[j]-xs[j-1]);
+  }
+  if(p.curve==="LOG_SKEW" && p.min>0 && p.max>0)return p.min*Math.pow(p.max/p.min,v);
+  return p.normalized?v*100:p.min+(p.max-p.min)*Math.pow(v,p.exponent??1);
+}
+function RotaryScale({count,value}) {
+  const selected=Math.round(value*(count-1));
+  return <svg className="rotary-scale" aria-hidden="true" viewBox="0 0 60 60">
+    {Array.from({length:count},(_,i)=>{
+      const angle=(-225+270*i/(count-1))*Math.PI/180;
+      return <circle key={i} cx={30+26*Math.cos(angle)} cy={30+26*Math.sin(angle)}
+        r={Math.min(3,42/count)} fill={i===selected?"var(--c)":"#111"}/>;
+    })}
+  </svg>;
+}
 function Knob({ p, scene, commit, assign, disabled, readOnly }) {
   const current = p.values[p.assigned ? scene : 0];
   const [preview, setPreview] = useState(null),
     gesture = useRef(null);
   useEffect(() => () => clearTimeout(gesture.current?.timer), []);
   const value = preview ?? current ?? 0;
+  const positions=p.steps || p.increments || 0;
   function start(e) {
     if (readOnly || !e.isPrimary || e.button!==0 || current == null || gesture.current) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -332,9 +366,9 @@ function Knob({ p, scene, commit, assign, disabled, readOnly }) {
     if (Math.abs(delta) < g.dragThreshold && !g.moved) return;
     clearTimeout(g.timer);
     g.moved = true;
-    g.value = Math.max(0, Math.min(1, g.base + delta / 150));
-    if (p.steps > 1)
-      g.value = Math.round(g.value * (p.steps - 1)) / (p.steps - 1);
+    g.value = Math.max(0, Math.min(1, g.base + delta / 240));
+    if (positions > 1)
+      g.value = Math.round(g.value * (positions - 1)) / (positions - 1);
     setPreview(g.value);
     if (performance.now() - g.last >= 55) {
       g.last = performance.now();
@@ -352,18 +386,19 @@ function Knob({ p, scene, commit, assign, disabled, readOnly }) {
     }
     if (!gesture.current) setPreview(null);
   }
-  const real = p.normalized
-    ? value * 100
-    : p.min + (p.max - p.min) * Math.pow(value, p.exponent ?? 1);
-  const formatted = p.offAt===value ? "OFF" : p.pan ? (Math.abs(value-.5)<.005?"C":(value<.5?"L ":"R ")+Math.round(Math.abs(value-.5)*200)) : p.level && value < .01 ? "Off" :
+  const real = displayNumber(p,value);
+  const scaleSteps=p.type==="rotarySwitch" && !p.expression ? p.options?.length || p.steps || 0 : 0;
+  const endpoint=p.endpoints?.[value===0?0:value===1?2:value===.5?1:-1];
+  const stereoPan=["L|C|R","50 L|C|50 R"].includes(p.endpoints?.join("|"));
+  const formatted = endpoint ?? (stereoPan ? Math.round(Math.abs(value-.5)*100)+" "+(value<.5?"L":"R") : p.crusher && p.index===4 ? (1+Math.round(value*15))+" bits" : p.crusher && p.unit==="Hz" && real>=1000 ? +(real/1000).toFixed(2)+"k Hz" : p.crusher && p.unit==="%" ? Math.round(real)+" %" : p.offAt===value ? "OFF" : p.pan ? (Math.abs(value-.5)<.005?"C":(value<.5?"L ":"R ")+Math.round(Math.abs(value-.5)*200)) : p.level && value < .01 ? "Off" :
     p.options[Math.round(value * (p.options.length - 1))] ??
-    (p.steps > 1
+    (p.steps > 1 && !(["float","floatWithLed","fader"].includes(p.type) && !p.normalized)
       ? String(Math.round(value * (p.steps - 1)) + 1)
-      : real.toFixed(p.integer ? 0 : 1) + " " + (p.normalized ? "%" : p.unit));
+      : real.toFixed(p.integer ? 0 : 1) + " " + (p.normalized && !p.curve && !p.points ? "%" : p.unit)));
   return (
     <button
-      className="param"
-      style={{"--sweep":value*270+"deg"}}
+      className={"param"+(scaleSteps>1?" stepped-rotary":"")+(p.type==="fader"?" model-fader":"")+(p.crusher && p.index===4?" bit-depth":"")}
+      style={{"--sweep":value*270+"deg","--fill":value*100+"%"}}
       disabled={disabled || readOnly}
       aria-label={p.name + " " + formatted}
       onContextMenu={(e) => e.preventDefault()}
@@ -383,7 +418,7 @@ function Knob({ p, scene, commit, assign, disabled, readOnly }) {
                 1,
                 value +
                   (e.key === "ArrowUp" ? 1 : -1) /
-                    (p.steps > 1 ? p.steps - 1 : 100),
+                    (positions > 1 ? positions - 1 : 100),
               ),
             ),
           );
@@ -394,18 +429,50 @@ function Knob({ p, scene, commit, assign, disabled, readOnly }) {
         {p.name}
       </small>
       {p.assigned && <SceneMark scene={scene}/>}
-      <i className={"dial" + (p.expression ? " expression-dial" : "")} style={{ "--angle": p.expression ? "0deg" : value * 270 - 135 + "deg" }}>{p.expression ? "X"+p.expression : null}</i>
+      {scaleSteps>1 && <RotaryScale count={scaleSteps} value={value}/>}
+      {p.type==="fader"?<span className="fader-track"><i style={{bottom:(value*100)+"%"}}/></span>:<i className={"dial" + (p.expression ? " expression-dial" : "")} style={{ "--angle": p.expression ? "0deg" : value * 270 - 135 + "deg" }}>{p.expression ? "X"+p.expression : null}</i>}
       <output>{current == null ? "—" : formatted}</output>
     </button>
   );
 }
-function BlockParameter(props) {
+function ParameterControl(props) {
   const { p } = props;
   if (["comboBox", "switch", "toggleButton"].includes(p.type) ||
       (!p.type && (p.steps === 2 || p.options?.length > 2))) {
-    return <ChoiceParameter {...props} />;
+    return <ChoiceParameter {...props} pressButton={props.pressButton || p.type==="toggleButton"} />;
   }
   return <Knob {...props} />;
+}
+function BlockParameter(props){
+  const p=props.p;
+  const [help,setHelp]=useState(false);
+  const ref=useRef(null);
+  useEffect(()=>{
+    if(!help)return;
+    const close=e=>{if(!ref.current?.contains(e.target))setHelp(false);};
+    document.addEventListener("pointerdown",close,true);
+    return ()=>document.removeEventListener("pointerdown",close,true);
+  },[help]);
+  if(p.type==="grMeter")return <ReductionMeter p={p} target={props.meterTarget}/>;
+  const control=<ParameterControl {...props}/>;
+  if(!p.tooltip)return control;
+  return <div className="param-help-cell" ref={ref}>{control}<button className="param-info" type="button" aria-label={p.name+" info"}
+    aria-expanded={help} onClick={()=>setHelp(!help)}>i</button>{help&&<span role="tooltip">{p.tooltip.split(/<br\s*\/?\s*>/i).map((line,i)=><React.Fragment key={i}>{i>0&&<br/>}{line}</React.Fragment>)}</span>}</div>;
+}
+function ReductionMeter({p,target}){
+  const [level,setLevel]=useState(null);
+  const key=target && JSON.stringify(target);
+  useEffect(()=>{
+    let alive=true,timer;
+    async function poll(){
+      try{const data=await api("block-meter",{...JSON.parse(key),index:p.index});if(alive)setLevel(data.value??null);}
+      catch{if(alive)setLevel(null);}
+      if(alive)timer=setTimeout(poll,160);
+    }
+    setLevel(null);if(key)poll();
+    return ()=>{alive=false;clearTimeout(timer);};
+  },[key,p.index]);
+  return <div className="param model-gr"><small>{p.name}</small><meter aria-label={p.name} min="0" max={p.max-p.min} value={level==null?0:p.max-displayNumber(p,level)}/><output>{level==null?"—":displayNumber(p,level).toFixed(1)+" dB"}</output></div>;
 }
 function isInactive(p, params, scene) {
   const indices = raw => String(raw ?? "").split(",").map(v=>v.trim())
@@ -802,7 +869,106 @@ function ParameterPage({compact, multiple, turn, children, muted}) {
     {children}</div>;
 }
 
-function GigScenes({state:s,current,enabled,select,run}) {
+function LooperPanel({identity,usbSession,block,online,locked=false,showControls=true}) {
+  const [actionError,setActionError]=useState("");
+  const [state,set]=useState(null), [error,report]=useState("");
+  const sending=useRef(false), sequence=useRef(0);
+  const target={identity,usbSession,row:block.row,col:block.col};
+  const controls=[["record","Record / Overdub"],["play","Play / Stop"],["undoRedo",state?.redoAvailable?"Redo":"Undo / Redo"],
+    ["oneShot","One Shot"],["duplicate","Duplicate"],["halfSpeed","Half Speed"],["punch","Punch In / Out"],["reverse","Reverse"]];
+  const [order,setOrder]=useState(null), [swap,setSwap]=useState(null);
+  useEffect(()=>{
+    let alive=true;
+    setOrder(null);setSwap(null);
+    if(online)api("looper-layout",target).then(r=>{if(alive)setOrder(r.order);}).catch(e=>{if(alive)setActionError(e.message);});
+    return ()=>{alive=false;};
+  },[identity,usbSession,block.row,block.col,online]);
+  async function assign(slot){
+    if(swap==null){setSwap(slot);return;}
+    setSwap(null);
+    if(swap===slot)return;
+    try {setOrder((await api("looper-swap",{...target,previous:order,source:swap,destination:slot})).order);}
+    catch(e){setActionError(e.message);}
+  }
+  useEffect(()=>{
+    let alive=true,timer;
+    async function poll(){
+      const version=sequence.current;
+      try {
+        if(!sending.current){
+          const next=await api("looper-state",target);
+          if(alive && version===sequence.current){set(next);report("");}
+        }
+      } catch(e){if(alive && version===sequence.current){set(null);report(e.message);}}
+      if(alive)timer=setTimeout(poll,500);
+    }
+    if(online)poll();
+    return ()=>{alive=false;sequence.current++;clearTimeout(timer);};
+  },[identity,usbSession,block.row,block.col,online]);
+  const held=useRef(null);
+  const writes=useRef(Promise.resolve());
+  function command(control,release=false){
+    if(!online)return;
+    const send=async()=>{
+      ++sequence.current;
+      sending.current=true;
+      setActionError("");
+      try {await api("looper-action",{...target,control,release});}
+      catch(e){setActionError(e.message);}
+      finally{sending.current=false;}
+    };
+    writes.current=writes.current.then(send);
+  }
+  function press(control){
+    if(held.current)return;
+    held.current=control;
+    command(control);
+  }
+  function release(control){
+    if(held.current!==control)return;
+    held.current=null;
+    command(control,true);
+  }
+  useEffect(()=>{
+    if(!online || !showControls || !order)return;
+    function shortcut(e){
+      const n=Number(e.code?.replace(/^Digit/,""));
+      if(!e.altKey || n<1 || n>8 || !Number.isInteger(n) || e.target.closest?.("input,textarea,select,[role=dialog]"))return;
+      const control=controls[order[(n+3)%8]][0];
+      e.preventDefault();
+      if(e.type==="keydown" && !e.repeat){
+        if(control==="record" || control==="punch")press(control);else command(control);
+      }
+    }
+    function keyUp(e){
+      if(/^Digit[1-8]$/.test(e.code) && held.current)release(held.current);
+    }
+    function cancel(){if(held.current)release(held.current);}
+    window.addEventListener("keydown",shortcut);window.addEventListener("keyup",keyUp);window.addEventListener("blur",cancel);
+    return ()=>{window.removeEventListener("keydown",shortcut);window.removeEventListener("keyup",keyUp);window.removeEventListener("blur",cancel);cancel();};
+  },[online,showControls,order,identity,usbSession,block.row,block.col]);
+  const clock=n=>n==null?"—":Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0");
+  if(!showControls)return null;
+  return <section className="panel" aria-label="Looper transport"><div className="panelhead">
+    <span className="grow">{actionError || error || state?.label || "—"}　{clock(state?.loopSeconds)}　/　{clock(state?.availableSeconds)}</span>
+  </div><div className="looper-controls">
+    {(order || [3,4,5,6,0,1,7,2]).map((id,i)=>{const [control,label]=controls[id], pedal=control==="punch" || control==="record";
+      return <div className="loop-switch" key={control}>
+        {!locked && order && <button className="loop-swap" title={"Swap footswitch "+letters[i]} aria-pressed={swap===i}
+          onClick={()=>assign(i)}>&#8644;</button>}
+        <button title={letters[i]+" · "+label}
+        disabled={!online || (control==="undoRedo" && state?.undoCount===0 && state?.redoAvailable===false)}
+        aria-pressed={state?.[control]}
+        onPointerDown={e=>{if(pedal && e.button===0){e.currentTarget.setPointerCapture(e.pointerId);press(control);}}}
+        onLostPointerCapture={()=>release(control)}
+        onKeyDown={e=>{if(pedal && ["Enter"," "].includes(e.key)){e.preventDefault();if(!e.repeat)press(control);}}}
+        onKeyUp={e=>{if(pedal && ["Enter"," "].includes(e.key)){e.preventDefault();release(control);}}}
+        onBlur={()=>release(control)}
+        onClick={e=>{if(!pedal)command(control);else if(e.detail===0 && !held.current){press(control);release(control);}}}>
+        <small>{letters[i]}</small>{label}</button></div>})}
+  </div>{state?.progress!=null && <progress aria-label="Loop position" max={1} value={state.progress} style={{width:"100%"}}/>}</section>;
+}
+function GigScenes({state:s,current,enabled,locked,select,run}) {
   const [edit,setEdit]=useState(null), [copy,setCopy]=useState(null), [over,setOver]=useState(null);
   const drag=useRef(null), skipClick=useRef(false), root=useRef(null);
   const stamp={identity:s?.identity,rev:s?.rev,scene:s?.scene};
@@ -823,7 +989,7 @@ function GigScenes({state:s,current,enabled,select,run}) {
     if(Object.keys(change).length)run("scene-style",{source,...change,...stamp});
   }
   function start(e,i){
-    if(!enabled||edit||copy||e.button!==0||!e.isPrimary)return;
+    if(locked||!enabled||edit||copy||e.button!==0||!e.isPrimary)return;
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current={i,x:e.clientX,y:e.clientY,moved:false,stamp};
     skipClick.current=false;
@@ -858,7 +1024,7 @@ function GigScenes({state:s,current,enabled,select,run}) {
           if(copy){setCopy(null);if(copy.source!==i)run("scene-transfer",{...copy,target:i,swap:false});}
           else select(i);
         }}><b aria-hidden="true">{letter}</b><span>{copy?"복사할 씬 선택":label}</span></button>
-      {enabled&&!copy&&edit?.source!==i&&<div className="scene-tools">
+      {enabled&&!locked&&!copy&&edit?.source!==i&&<div className="scene-tools">
         <button aria-label={letter+" 씬 이름과 색상 편집"} title="Edit scene" onClick={()=>{
           setEdit({source:i,label,initial:label,original:color,color,stamp});
         }}><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m4 16-1 5 5-1L20 8l-4-4z"/></svg></button>
@@ -955,6 +1121,8 @@ function modelHintDetails(model, factoryOrigins) {
 
 function App() {
   const {features,changeFeature}=useRemoteFeatures();
+  performanceLocked=features.performanceLock;
+  const session=useRef(0), lastLooper=useRef(null);
   const settingsLanguage=useSettingsLanguage(api);
   const {language,t}=settingsLanguage;
   const [network,setNetwork]=useState(null);
@@ -1043,6 +1211,7 @@ function App() {
   const s = liveState ?? preview;
   const paused = !liveState;
   const deviceName = (liveState ? liveState.deviceName : preview?.deviceName || lib.deviceName) || "Quad Cortex";
+  useEffect(()=>{if(features.performanceLock){setLibraryOpen(false);stream.current.pending.length=0;}},[features.performanceLock]);
   const directorySlots = slots.length ? slots : cachedSlots;
   const stream = useRef({ writing: false, pending: [] }),
     history = useRef({ undo: [], redo: [] });
@@ -1053,6 +1222,8 @@ function App() {
   function waitForDevice(reason) {
     setWaitingReason(reason);
     if(mode.current!=="waiting"){
+      transportGeneration++;session.current++; epoch.current++; sceneNext.current=null; stream.current.pending.length=0;
+      history.current={undo:[],redo:[]};
       latest.current=null;S(null);setCaptures(null);Q([]);P(null);M(null);D(null);J(null);
       setIOOpen(false);setOverlay(false);setRefreshPrompt(null);setLibraryOpen(false);
       pointer.current=null;mode.current="waiting";
@@ -1065,8 +1236,12 @@ function App() {
     sceneNext = useRef(null),
     reading = useRef(false);
   function accept(next) {
-    if (latest.current?.identity !== next.identity) {
-      P(null);
+    if (latest.current?.identity !== next.identity || latest.current?.usbSession !== next.usbSession) {
+      const selected=lastLooper.current;
+      const restore=selected?.identity===next.identity && next.blocks?.some(b=>
+        b.model===27000 && b.row===selected.row && b.col===selected.col);
+      P(restore?{row:selected.row,col:selected.col}:null);
+      if(restore)setParamsOpen(true);
       C("");
       G(0);
       history.current = { undo: [], redo: [] };
@@ -1161,7 +1336,7 @@ function App() {
     try {
       const prevState = latest.current;
       const reply = await api("live", {
-        checkUsb:true, known: prevState?.rev,
+        checkUsb:true, knownSession:prevState?.usbSession, known: prevState?.rev,
         knownPreview: mode.current === "browse" && !force,
       });
       if (version !== epoch.current) return;
@@ -1196,6 +1371,7 @@ function App() {
         const prev = latest.current;
         if (
           !prev ||
+          prev.usbSession !== next.usbSession ||
           prev.deviceName !== next.deviceName ||
           prev.rev !== next.rev ||
           prev.scene !== next.scene ||
@@ -1226,10 +1402,13 @@ function App() {
     refresh(true);
     const timer = setInterval(() => refresh(), 250),
       wake = () => refresh(true);
+    const offline=()=>waitForDevice("remote");
+    window.addEventListener("offline",offline);window.addEventListener("online",wake);
     document.addEventListener("visibilitychange", wake);
     return () => {
       mounted = false;
       clearInterval(timer);
+      window.removeEventListener("offline",offline);window.removeEventListener("online",wake);
       document.removeEventListener("visibilitychange", wake);
     };
   }, []);
@@ -1296,6 +1475,8 @@ function App() {
     }
   }
   async function run(a, d = {}, done) {
+    if(performanceLocked && !["scene","recall"].includes(a))return false;
+    const generation=session.current;
     if (lock.current) {
       if (a === "scene") {
         sceneNext.current = {
@@ -1315,25 +1496,26 @@ function App() {
     if (a === "scene") J(d.target);
     try {
       const result = await api(a, {
+        usbSession: before.usbSession,
         rev: before.rev,
         identity: before.identity,
         scene: before.scene,
         ...d,
       });
+      if(generation!==session.current)return false;
       if (a === "scene") accept({ ...before, scene: result.scene });
       else accept(result);
       T(result.savedName ? "저장됨 · " + result.savedName : "");
       done?.(result);
       return true;
     } catch (e) {
-      T(e.message);
+      if(generation!==session.current)return false;
+      sceneNext.current=null;stream.current.pending.length=0;T(e.message);
       try {
-        accept(await api("live"));
-      } catch {
-        latest.current = null;
-        Q([]);
-        S(null);
-      }
+        const fresh=await api("live",{checkUsb:true});
+        if(generation!==session.current)return false;
+        if(Array.isArray(fresh.blocks))accept(fresh);else waitForDevice("usb");
+      } catch {waitForDevice("remote");}
     } finally {
       lock.current = false;
       release();
@@ -1362,6 +1544,7 @@ function App() {
     });
   }
   function queueEditorEdit(action, data, done) {
+    if(performanceLocked || !latest.current)return;
     const queue = stream.current;
     const next = {action, data, done, identity:s.identity, scene:s.scene,
       row:route?.row ?? active?.row, part:route?.part, col:active?.col, model:active?.model};
@@ -1375,7 +1558,7 @@ function App() {
         while (queue.pending.length) {
           while (lock.current) await lock.current;
           const n = queue.pending.shift(), now = latest.current;
-          if (!now || now.identity!==n.identity || now.scene!==n.scene) continue;
+          if (!n || !now || now.identity!==n.identity || now.scene!==n.scene) continue;
           const block = now.blocks.find(b=>b.row===n.row && b.col===n.col);
           if (!n.part && block?.model!==n.model) continue;
           const target = n.part ? {row:n.row,part:n.part} : {row:n.row,col:n.col};
@@ -1488,8 +1671,10 @@ function App() {
     });
   }
   async function adjacent(offset) {
+    const generation=session.current;
     try {
       const entries = await readPresets();
+      if(generation!==session.current)return;
       Q(entries);
       const i = entries.findIndex((x) => x.name === s?.name);
       if (i < 0) {
@@ -1510,10 +1695,15 @@ function App() {
     if (plugin) setProduct(plugin);
   }
   const route = picked?.part && s ? picked : null;
+  useEffect(()=>{
+    if(liveState)lastLooper.current=active?.model===27000?{identity:s.identity,row:active.row,col:active.col}:null;
+  },[liveState,active]);
   const editorRow = (active || route)?.row;
   const mainRef = useRef(null);
   const [needsTwoRows, setNeedsTwoRows] = useState(false);
-  const editorVisible = editorRow != null && (!gig || paramsOpen);
+  const looperSelected = active?.model===27000;
+  const editorVisible = editorRow != null && (!performanceLocked || looperSelected) && (!gig || paramsOpen);
+  const singleRow=editorVisible && [18012,30001].includes(active?.model) && !drag ? editorRow : null;
   const pair = editorVisible && needsTwoRows && !drag ? editorRow & ~1 : null;
   useLayoutEffect(() => {
     if (!editorVisible) return;
@@ -1558,7 +1748,7 @@ function App() {
     const block = at(row, col);
     P({ row, col });
     setParamsOpen(!!block);
-    if (!block) setLibraryOpen(true);
+    if (!block && !performanceLocked) setLibraryOpen(true);
     reveal(block);
     G(0);
   }
@@ -1607,7 +1797,16 @@ function App() {
   }
   const powerButton = active && <BlockPower key={[s.identity,active.row,active.col,active.model].join("-")} block={active} scene={s.scene} disabled={paused} action={(action)=>queueEditorEdit(action,{})}/>;
   const perPage=compactParams?6:10;
-  const pageCount=Math.ceil((active?.params.length??0)/perPage);
+  let displayedParams=active?.params;
+  if(active?.model===18007){
+    const mode=active.params.find(p=>p.index===2);
+    const modeValue=mode?.values[mode.assigned?s.scene:0]??0;
+    const chromatic=mode?.options?.[Math.round(modeValue*(mode.options.length-1))]==="Chromatic";
+    const hidden=chromatic?[7,11]:[20,21];
+    displayedParams=active.params.filter(p=>!hidden.includes(p.index));
+  }
+  const panelSlots=displayedParams?.flatMap(p=>[...Array(compactParams?0:p.leadingSpaces||0).fill(null),p])??[];
+  const pageCount=active?.model===26003 ? 1 : looperSelected ? 2 : Math.ceil(panelSlots.length/perPage);
   const shownPage=Math.min(page,Math.max(0,pageCount-1));
   const editorMenu = active && <BlockMenu key={[s.identity,active.row,active.col,active.model].join("-")} block={active} blocks={s.blocks} disabled={paused} action={blockAction}/>;
   function blockAction(a, d = {}, done) {
@@ -1812,7 +2011,7 @@ function App() {
           </button>
         </nav>
         <SignalMeters visible={features.meters} active={!!liveState && !paused} ioOpen={ioOpen} />
-        <DeviceToolbar api={api} online={!!liveState && !paused} busy={busy} revision={s?.rev} travel={travel} report={T}/>
+        <DeviceToolbar api={api} online={!!liveState && !paused && !performanceLocked} busy={busy} revision={s?.rev} travel={travel} report={T}/>
         <button className="io-launch" title="I/O Settings" aria-label="I/O Settings" onClick={()=>setIOOpen(true)}>I/O</button>
 </>}
       </header>
@@ -1833,11 +2032,11 @@ function App() {
         {usbPaused && <button onClick={toggleUsb} disabled={busy}>{t("USB 연결")}</button>}
       </section>}
       {(!paused || hadConnection.current) && <div inert={paused} className={"workspace"+(libraryOpen?" library-open":"")}>
-        <button ref={libraryToggle} className="library-toggle" aria-controls="block-library"
+        <button disabled={performanceLocked} ref={libraryToggle} className="library-toggle" aria-controls="block-library"
           aria-expanded={libraryOpen} aria-label={libraryOpen?"라이브러리 닫기":"라이브러리 열기"}
           onClick={()=>setLibraryOpen(v=>!v)}><span aria-hidden="true"/></button>
         {
-          <aside id="block-library" aria-label="블록 라이브러리" className={category && !route ? "expanded" : ""}>
+          <aside inert={performanceLocked} id="block-library" aria-label="블록 라이브러리" className={category && !route ? "expanded" : ""}>
             <div className="rail">
                 {categories.map((c) => (
                   <button
@@ -1944,7 +2143,7 @@ function App() {
               {s?.dirty ? "*" : ""}
             </button>
             <button
-              disabled={!s || paused || busy || !s.dirty}
+              disabled={performanceLocked || !s || paused || busy || !s.dirty}
               aria-label="현재 프리셋 저장" title="현재 프리셋 저장"
               onClick={() => run("save")}
             >
@@ -1956,15 +2155,15 @@ function App() {
           {
             <>
               <div className="scroll">
-                <div className="board" data-pair={pair ?? undefined}>
-                  {s && <GridRouting key={s.identity+"-"+s.rev+"-"+s.scene} state={s} pair={pair} disabled={busy || paused}
+                <div className="board" data-pair={pair ?? undefined} data-single-row={singleRow??undefined}>
+                  {s && <GridRouting key={s.identity+"-"+s.rev+"-"+s.scene} state={s} pair={pair} singleRow={singleRow} disabled={busy || paused || performanceLocked}
                     selection={route} open={openRoute}
                     commit={points=>remember("split",points)} />}
-                  {s?.lanes.map((lane, row) => (pair == null || (row & ~1) === pair) && (
+                  {s?.lanes.map((lane, row) => (singleRow!=null ? row===singleRow : pair == null || (row & ~1) === pair) && (
                     <React.Fragment key={row}>
                       <Port side="input" selected={route?.row===row && route.part==="input"} row={row} value={displayedInput(s.lanes,row)} name={lib.inputs[displayedInput(s.lanes,row)]} indicator={lane.input!==0 && (lane.gate?.[s.scene] ?? lane.gate?.[0])}
                         branched={s.splits.some(v=>row===v.row+1 && v.start>=0)}
-                        open={()=>openRoute(row,"input")} />
+                        open={()=>!performanceLocked && openRoute(row,"input")} />
                       {Array.from({ length: 8 }, (_, col) => {
                         const b = at(row, col),
                           selected = picked?.row === row && picked?.col === col,
@@ -1991,9 +2190,9 @@ function App() {
                                     ? b.name+" · CPU "+cpu.columns[row][col].toFixed(1)+"%" : b.name}
                                   aria-label={b.name}
                                   aria-pressed={selected}
-                                  onPointerDown={(e) => gesture(e, b)}
+                                  onPointerDown={(e) => !performanceLocked && gesture(e, b)}
                                   onClick={(e) => {
-                                    if (e.detail === 0) select(row, col);
+                                    if (performanceLocked || e.detail === 0) select(row, col);
                                   }}
                                 >
                                   {overlay && Number.isFinite(cpu?.columns?.[row]?.[col]) && <span className="cpu-meter"
@@ -2010,7 +2209,7 @@ function App() {
                                   />
                                 </button>
                                 <button
-                                  className="del"
+                                  disabled={performanceLocked} className="del"
                                   aria-label={b.name + " 삭제"}
                                   onClick={() =>
                                     remember("delete", { row, col }, () => {
@@ -2024,7 +2223,7 @@ function App() {
                               </>
                             ) : (
                               <button
-                                className="empty"
+                                disabled={performanceLocked} className="empty"
                                 aria-label={
                                   row + 1 + "행 " + (col + 1) + "열 추가"
                                 }
@@ -2038,31 +2237,32 @@ function App() {
                       })}
                       <Port side="output" selected={route?.row===row && route.part==="output"} row={row} value={lane.output} name={lib.outputs[lane.output]} indicator={lane.output!==0 && (lane.mute?.[s.scene] ?? lane.mute?.[0])}
                         branched={s.splits.some(v=>row===v.row+1 && v.end>=0)}
-                        open={()=>openRoute(row,"output")} />
+                        open={()=>!performanceLocked && openRoute(row,"output")} />
                     </React.Fragment>
                   ))}
                   {features.pairCpu && overlay && s && <GridCpuTotals cpu={cpu} blocks={s.blocks} pair={pair}/>}
                 </div>
               </div>
-              {route && (!gig || paramsOpen) && <RoutePanel key={[s.identity,s.scene,route.row,route.part].join("-")} route={route} state={s}
+              {!performanceLocked && route && (!gig || paramsOpen) && <RoutePanel key={[s.identity,s.scene,route.row,route.part].join("-")} route={route} state={s}
                 open={openRoute} paused={paused} commit={writeKnob}
                 setPoints={points=>queueEditorEdit("split",points)}
                 assign={p=>queueEditorEdit("route-assign",{index:p.index})}/>}
-              {active && (!gig || paramsOpen) && (active.params.some(p=>p.index===1 && p.textOptions) && active.params.some(p=>p.index===9 && p.textOptions) ?
+              {looperSelected && performanceLocked && (!gig || paramsOpen) && <LooperPanel key={[s.identity,active.row,active.col].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} />}
+              {!performanceLocked && active && (!gig || paramsOpen) && (active.irSlots ? <IRPanel key={[s.identity,active.row,active.col,active.model].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index})} select={(slot,entry)=>blockAction("ir-select",{slot,key:entry.key,name:entry.name})} load={loadIRLibrary}/> : isGraphicEQ(active) ? <GraphicPanel key={[s.identity,active.row,active.col,active.model,s.scene].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : [4000,4001].includes(active.model) ? <ParametricPanel key={[s.identity,active.row,active.col].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : [18012,30001].includes(active.model) ? React.createElement(active.model===18012?MultivoicerPanel:SynthPanel,{key:[s.identity,active.row,active.col,active.model,s.scene].join(":"),block:active,scene:s.scene,Parameter:BlockParameter,menu:editorMenu,power:powerButton,readOnly:paused,write:writeKnob,assign:p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}) : active.params.some(p=>p.index===1 && p.textOptions) && active.params.some(p=>p.index===9 && p.textOptions) ?
                 <CabinetPanel isInactive={isInactive} menu={editorMenu} key={[s.identity,active.row,active.col,active.model,s.scene,usbPaused].join("-")} block={active} scene={s.scene}
                   readOnly={paused} previewCabinet={usbPaused ? previewCabinet : null} commit={writeKnob} Parameter={BlockParameter}
                   assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}
                   powerButton={powerButton}/> : (
                 <section
-                  className="panel"
-                  style={{ "--c": style(active.category)[2] }}
+                  className={active.model===26003 ? "panel effect-panel crusher-panel" : "panel effect-panel"}
+                  style={{ "--c": active.model===26003?"#ff8400":style(active.category)[2] }}
                 >
                   <div className="panelhead">
                     {editorMenu}<span>{active.category}</span>
                     <b className="grow" style={{ color: "var(--c)" }}>
                       {active.name}
                     </b>
-                    {Array.from(
+                    {pageCount>1 && active.model!==26003 && Array.from(
                       { length: pageCount },
                       (_, i) => (
                         <button
@@ -2077,10 +2277,11 @@ function App() {
                     )}
                     {powerButton}
                   </div>
+                  {looperSelected && !shownPage && <LooperPanel key={[s.identity,active.row,active.col].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} />}
                   <ParameterPage key={[s.identity,active.row,active.col,active.model].join("-")}
                     compact={compactParams} multiple={pageCount>1} muted={active.bypass[s.scene]}
                     turn={delta=>G(Math.max(0,Math.min(pageCount-1,shownPage+delta)))}>
-                    {active.params.slice(shownPage*perPage,(shownPage+1)*perPage).map((p) => (
+                    {(active.model===26003 ? active.params : looperSelected ? active.params.filter(p=>shownPage ? p.index>=13 : p.index<13) : panelSlots.slice(shownPage*perPage,(shownPage+1)*perPage)).map((p,i) => p==null?<div key={"space-"+i} aria-hidden="true"/>: (
                       <BlockParameter
                         key={[
                           s.identity,
@@ -2090,9 +2291,10 @@ function App() {
                           p.index,
                           s.scene,
                         ].join("-")}
-                        p={p}
+                        meterTarget={liveState?{row:active.row,col:active.col,identity:s.identity,usbSession:s.usbSession}:null}
+                        p={active.model===26003?{...p,crusher:true}:p}
                         readOnly={paused}
-                        disabled={isInactive(p, active.params, s.scene)}
+                        disabled={isInactive(p, active.params, s.scene) || (looperSelected && [19,20,22].includes(p.index) && !active.params.find(x=>x.index===18)?.values[s.scene])}
                         scene={s.scene}
                         commit={(value) => writeKnob(p, value)}
                         assign={() => blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}
@@ -2114,7 +2316,7 @@ function App() {
                       Parameter Editor　◉
                     </button>
                   </div>
-                  <GigScenes key={String(s?.identity)+String(liveState)} run={run} state={s} current={pendingScene ?? s?.scene} enabled={liveState} select={i=>run("scene",{target:i})}/>
+                  <GigScenes locked={performanceLocked} key={String(s?.identity)+String(!!liveState)+performanceLocked} run={run} state={s} current={pendingScene ?? s?.scene} enabled={liveState} select={i=>run("scene",{target:i})}/>
                 </section>
               )}
             </>
@@ -2126,7 +2328,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => H(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.9.0</span>
+        <span className="foot-version">Cortec Remote v0.10.0</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
@@ -2148,8 +2350,8 @@ function App() {
       </section></div>}
       {refreshPrompt && <RefreshPrompt preset={refreshPrompt} choose={chooseRefresh}/>}
       </>}
-      {settingsOpen && <DeviceSettings features={features} changeFeature={changeFeature} key={trialTicket || "settings"} settingsLanguage={settingsLanguage} api={api} network={network} onNetwork={updateNetwork} online={!!liveState && !paused} close={()=>setSettingsOpen(false)}/>}
-      {!paused && ioOpen && <IOSettings api={api} readOnly={paused} close={()=>setIOOpen(false)}/>}
+      {settingsOpen && <DeviceSettings features={features} changeFeature={changeFeature} key={trialTicket || "settings"} settingsLanguage={settingsLanguage} api={api} network={network} onNetwork={updateNetwork} online={!!liveState && !paused && !performanceLocked} close={()=>setSettingsOpen(false)}/>}
+      {!paused && ioOpen && <IOSettings api={api} readOnly={paused || performanceLocked} close={()=>setIOOpen(false)}/>}
       {!paused && modal && (
         <DirectoryFrame close={close}>
           <aside><small>PRESETS</small>{directoryNames.map(name=><button key={name} aria-pressed={folderName===name} onClick={()=>{setFolderName(name);K(0);F("")}}>{name}</button>)}</aside>

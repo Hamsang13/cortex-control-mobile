@@ -67,12 +67,12 @@ def lane_flags(models, model_id, index, invert=False):
     return flags if param.scene_mode else flags[:1]
 
 
-def expand_cabinet_models(root):
+def expand_model_clones(root):
     from copy import deepcopy
     models = {m.get("id"): m for m in root.findall("Category/Model")}
     for model in models.values():
         base = models.get(model.get("clones"))
-        if base is None or not any(p.get("name") == "ir selector" for p in base.findall("Parameter")):
+        if base is None:
             continue
         controls = [deepcopy(p) for p in base.findall("Parameter")]
         for control in controls:
@@ -83,7 +83,10 @@ def expand_cabinet_models(root):
             if index is None:
                 controls.append(override)
             else:
-                controls[int(index)].attrib.update(override.attrib)
+                target = controls[int(index)]
+                if target.get("cabBase") is None and override.get("type"):
+                    target.attrib.clear()
+                target.attrib.update(override.attrib)
             model.remove(override)
         model.extend(controls)
 
@@ -116,7 +119,7 @@ def model_params(block, model, metadata):
                     assigned=mic.scene_mode, steps=len(choices)))
             continue
         if spec.type not in (
-            "float",
+            "float", "floatWithLed", "fader", "grMeter",
             "switch",
             "rotarySwitch",
             "comboBox",
@@ -124,7 +127,17 @@ def model_params(block, model, metadata):
         ) or spec.index >= len(block.params):
             continue
         ui = metadata.get((model.id, spec.index), {})
-        if ui.get("hidden", "false").lower() == "true":
+        if model.id == 30001:
+            # The synth catalog references S/C SOURCE, OSC2 WAVE, SLOPE and FREE RATE
+            # where the editor actually follows ARPEGGIATOR, OSC2 ACTIVE, FILTER and SYNC.
+            ui = dict(ui)
+            for condition in ("toggleOn", "toggleOff"):
+                if condition in ui:
+                    ui[condition] = {"37":"38", "15":"14", "24":"23", "48":"49"}.get(ui[condition], ui[condition])
+            if 41 <= spec.index <= 47:
+                ui.pop("toggleOn", None)
+        synth_control = model.id == 30001 and spec.index in (9, 10, 14, 15, *range(41, 48))
+        if ui.get("hidden", "false").lower() == "true" and not (synth_control or (model.category_id == 29 and spec.index in (0, 1, 8, 9))):
             continue
         param = block.params[spec.index]
         values = [
@@ -133,7 +146,7 @@ def model_params(block, model, metadata):
             else None
             for v in (x.float_value if x.HasField("float_value") else None for x in param.param_values)
         ]
-        if not values or values[0] is None:
+        if (not values or values[0] is None) and spec.type != "grMeter":
             continue
         options = list(block.params[spec.index].dynamic_steps)
         if not options and ui.get("stepNames"):
@@ -158,12 +171,19 @@ def model_params(block, model, metadata):
                 normalized=spec.range_is_placeholder or exponent is None,
                 exponent=exponent,
                 integer=ui.get("showAsInteger") == "true",
-                pos=int(ui.get("displayPos", spec.index)),
+                pos=int(ui.get("displayPos", ui.get("isplayPos", spec.index))),
+                expressionAllowed=ui.get("expAssignable") != "false",
+                defaultNormalized=((spec.default-spec.minimum)/(spec.maximum-spec.minimum))**(1/exponent)
+                    if model.category_id==4 and exponent and spec.maximum>spec.minimum and spec.minimum<=spec.default<=spec.maximum else None,
+                tooltip=ui.get("tooltip"), endpoints=[ui.get(k) for k in ("min_string","mid_string","max_string")],
+                curve=skew if skew in ("LOG_SKEW","INV_LOG_SKEW") else None,
+                points=[[float(v) for v in ui[k].split(",")] for k in ("xValues","yValues")] if ui.get("xValues") and ui.get("yValues") else None,
                 toggleOn=ui.get("toggleOn"),
                 toggleOff=ui.get("toggleOff"),
                 **({"toggleStep":ui["toggleStep"]} if ui.get("toggleStep") else {}),
                 options=options,
                 steps=len(options) or spec.option_count,
+                increments=spec.steps if spec.type in ("float","floatWithLed","fader") else None,
             )
         )
     visible = {p["index"] for p in params}
@@ -187,7 +207,14 @@ def model_params(block, model, metadata):
                         v.float_value if v.HasField("float_value") else None for v in hidden.param_values]))
     if model and model.category_id in (12, 21, 32, 33):
         return sorted(params, key=lambda p: p["index"])
-    return sorted(params, key=lambda p: p["pos"])
+    ordered=sorted(params, key=lambda p: p["pos"])
+    if model and ordered:
+        spacers={int(metadata.get((model.id,s.index),{}).get("displayPos",s.index))
+                 for s in model.parameters if s.type=="empty" and s.name.startswith("DUMMY")}
+        for prev,param in zip([-1]+[p["pos"] for p in ordered],ordered):
+            gap=sum(prev<n<param["pos"] for n in spacers)
+            if gap:param["leadingSpaces"]=gap
+    return ordered
 
 
 ROUTE_MODELS = {
@@ -258,6 +285,12 @@ def read_grid(api, qc, metadata, preset=None):
                     expressionBypass=expression_bypass,
                     stomp=stomps.get((row,col)),
                     momentary=(row,col) in stomps and bool(preset.stomp_is_momentary.get(stomps[row,col], False)),
+                    **({"irSlots": [
+                        {field: next((v.string_value for v in block.params[index].param_values
+                                     if v.HasField("string_value")), "") if index < len(block.params) else ""
+                         for field, index in (("key", 2 + 8*i), ("name", 22+i))}
+                        for i in range(2 if model.name.startswith("Dual") else 1)
+                    ]} if model and model.category_id == 29 else {}),
                     params=params,
                     bypassAssigned=bypass.scene_mode,
                     bypassSceneIndex=len(block.params),
@@ -451,7 +484,7 @@ class Editor:
         # Read the unit's repository once for both the UI and the library.
         payload = (startup_directory.model if startup_directory else None) or qc._fetch_model_repo()
         root = ET.fromstring(_extract_xml(payload))
-        expand_cabinet_models(root)
+        expand_model_clones(root)
         qc._catalog = parse_model_repo(ET.tostring(root, encoding="utf-8"))
         self.metadata = {
             (int(m.get("id")), i): p.attrib
@@ -475,6 +508,7 @@ class Editor:
         self.capture_lock = Lock()
         self.capture_rows = None
         self.capture_entries = {}
+        self.ir_entries = {}
         self.capture_folders = None
         self.capture_root = None
         self.capture_ready = Event()
@@ -655,7 +689,7 @@ class Editor:
                     plugin=m.plugin_id or None,
                 )
                 for m in self.qc.catalog
-                if not m.hidden and not m.internal
+                if not (m.hidden or m.internal or m.category_hidden)
             ],
             inputs={int(v): v.name for v in self.api.Input},
             outputs={int(v): v.name for v in self.api.Output},
@@ -917,7 +951,7 @@ class Editor:
             "move",
             "assign",
             "edit",
-            "bypass", "bypass-assign",
+            "bypass", "bypass-assign", "ir-select",
             "input",
             "output",
             "route-edit",
@@ -1010,7 +1044,7 @@ class Editor:
         )
         if action == "place":
             model = q.catalog.get(d["model"])
-            if not model or model.hidden or model.internal:
+            if not model or model.hidden or model.internal or model.category_hidden:
                 raise ValueError("Unknown model")
             if d.get("capture"):
                 if not self.capture_entries:
@@ -1028,6 +1062,20 @@ class Editor:
             q.move_block(row, col, integer(d, "toRow", 0, 3), integer(d, "toCol", 0, 7))
         elif action == "delete":
             q.remove_block(row, col)
+        elif action == "ir-select":
+            slots = block.get("irSlots")
+            if not slots:
+                raise ValueError("Select an IR Loader")
+            slot = integer(d, "slot", 0, len(slots)-1)
+            key = d.get("key")
+            if key == "":
+                q.set_param(row, col, param_index=2+8*slot, text="")
+                q.set_param(row, col, param_index=22+slot, text="")
+            else:
+                entry = self.ir_entries.get(key)
+                if not entry:
+                    raise ValueError("Open the IR library again")
+                q.set_ir(row, col, entry, slot=slot, model=None)
         elif action == "bypass-assign":
             # The power control follows the stored model parameters on the wire.
             # Its assignment is read back from the separate bypass table.
@@ -1054,7 +1102,7 @@ class Editor:
             q.set_stomp_momentary(switch, d["value"])
         elif action == "expression":
             pedal = integer(d, "pedal", 0, 2)
-            p = next((p for p in block["params"] if p["index"] == d.get("index") and "expression" in p), None)
+            p = next((p for p in block["params"] if p["index"] == d.get("index") and "expression" in p and p["type"] != "grMeter" and p.get("expressionAllowed", True)), None)
             if not p:
                 raise ValueError("Unknown expression parameter")
             limits = [d.get(k, p[k] if p["expression"] else default)
@@ -1066,8 +1114,8 @@ class Editor:
             param = next(
                 (p for p in block["params"] if p["index"] == d.get("index")), None
             )
-            if not param:
-                raise ValueError("Unknown parameter")
+            if not param or param["type"] == "grMeter":
+                raise ValueError("Unknown or read-only parameter")
             if action == "assign":
                 q.set_param_scene_mode(row, col, param["index"], not param["assigned"])
             else:
@@ -1142,6 +1190,9 @@ def verify_edit(action, data, before, after):
         )
     elif action == "delete":
         success = current is None
+    elif action == "ir-select" and current:
+        slot = current["irSlots"][data["slot"]]
+        success = slot["key"] == data["key"] and slot["name"] == data["name"]
     elif action == "bypass-assign" and current:
         if current["bypassAssigned"] == previous["bypassAssigned"]:
             raise ValueError("본체에서 블록의 씬 할당 변경을 확인하지 못했습니다.")

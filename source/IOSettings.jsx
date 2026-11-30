@@ -57,15 +57,15 @@ const types=["Peak","Hi pass","Lo pass","Hi shelf","Lo shelf"];
 const hz=v=>20+19980*v**(1/.3);
 const eqX=v=>Math.log(hz(v)/20)/Math.log(1000);
 
-function EqCurve({values,point,bypassed}){
+export function EqCurve({values,point,bypassed,count=5,outputIndex=25}){
   const context=useRef(null);
   const points=React.useMemo(()=>{
     if(bypassed)return "0,50 100,50";
     const audio=context.current??=new OfflineAudioContext(1,16,48000);
     const frequencies=Float32Array.from({length:161},(_,i)=>20*1000**(i/160));
     const magnitude=new Float32Array(161),phase=new Float32Array(161);
-    const gain=new Float32Array(161).fill(((values["eq.25"]??.5)-.5)*24);
-    for(let i=0;i<5;i++){
+    const gain=new Float32Array(161).fill(((values["eq."+outputIndex]??.5)-.5)*24);
+    for(let i=0;i<count;i++){
       const key=n=>values["eq."+(5*i+n)];
       if(!key(4))continue;
       const filter=audio.createBiquadFilter(),draft=point?.i===i;
@@ -78,7 +78,7 @@ function EqCurve({values,point,bypassed}){
       magnitude.forEach((m,j)=>gain[j]+=20*Math.log10(Math.max(m,1e-8)));
     }
     return Array.from(gain,(db,i)=>i*100/160+","+(50-db*100/24)).join(" ");
-  },[values,point,bypassed]);
+  },[values,point,bypassed,count,outputIndex]);
   return <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points={points} fill="none" stroke="white" vectorEffect="non-scaling-stroke"/></svg>;
 }
 

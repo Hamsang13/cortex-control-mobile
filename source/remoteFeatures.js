@@ -1,6 +1,7 @@
 import {useEffect, useState} from "react";
 
 export const remoteFeatures = [
+  ["performanceLock", "공연 잠금", "Performance lock"],
   ["modelHint", "원본 모델 안내", "Original model hints"],
   ["modelPhoto", "안내에 장비 사진 표시", "Gear photos in model hints"],
   ["meters", "상단 입출력 미터", "Header input and output meters"],
@@ -13,7 +14,7 @@ const key = "cortex.remote.features";
 function read() {
   let stored;
   try { stored = JSON.parse(localStorage.getItem(key)); } catch {}
-  return Object.fromEntries(remoteFeatures.map(([id]) => [id, stored?.[id] !== false]));
+  return Object.fromEntries(remoteFeatures.map(([id]) => [id, id === "performanceLock" ? stored?.[id] === true : stored?.[id] !== false]));
 }
 export function useRemoteFeatures() {
   const [features, setFeatures] = useState(read);

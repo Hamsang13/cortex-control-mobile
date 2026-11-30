@@ -102,7 +102,7 @@ export default function ChoiceParameter({p, scene, disabled, readOnly, commit, a
       {p.expression > 0 && <span className="expression-choice">X{p.expression}</span>}
       {p.assigned && <SceneMark scene={scene}/>}
       {pressButton ? <span className="param-push">
-        {index===1 && p.name==="MUTE"?"MUTED":p.name}
+        {p.type==="toggleButton" ? label(index) : index===1 && p.name==="MUTE"?"MUTED":p.name}
       </span> : vertical ? <span className="param-switch" style={{gridTemplateRows:"repeat("+count+",22px)"}}>
         <i aria-hidden="true" style={{gridRow:"span "+count,height:(count*22-1)+"px","--switch-position":(3+index*22)+"px"}}/>
         {Array.from({length:count},(_,i)=>count-1-i).map(i=><span key={i} data-choice={i} className={index===i?"current":""}>{label(i)}</span>)}

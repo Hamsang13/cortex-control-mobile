@@ -57,7 +57,7 @@ export default function BlockMenu({block, blocks, disabled, action}) {
                 onBlur={e=>{if(e.target.value!=="" && e.target.validity.valid && e.target.valueAsNumber!==bypass.delay)setBypass({delay:e.target.valueAsNumber})}}/>ms</label>
               <label><input type="checkbox" checked={bypass.latch} disabled={disabled || bypass.mode!==1}
                 onChange={e=>setBypass({latch:e.target.checked})}/>Latch Emulation</label></div>}
-            {block.params.filter(p=>!p.textOptions).map(p=>{
+            {block.params.filter(p=>!p.textOptions && p.type!=="grMeter" && p.expressionAllowed!==false).map(p=>{
             const selected=p.expression===n;
             return <div key={p.index}><label><input type="checkbox" checked={selected} disabled={disabled}
               onChange={()=>action("expression",{index:p.index,pedal:selected?0:n})}/>{p.name}</label>

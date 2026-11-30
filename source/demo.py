@@ -4,6 +4,7 @@ from copy import deepcopy
 from editor import revision, scene_change, scene_values
 
 MODELS = [
+    (27000, "Looper X", "Looper"),
     (1, "Optical Comp", "Compressor"),
     (2, "Studio Amp", "Amp"),
     (3, "Tape Echo", "Delay"),
@@ -37,6 +38,31 @@ def cabinet_params():
     return params
 
 
+def looper_params():
+    levels = ("float", -60, 0, "dB", [], 0.2630333)
+    filters = ("float", 20, 20000, "Hz", [], None)
+    def choice(kind, options):
+        return (kind, 0, len(options)-1, "", options, 1)
+    toggle = choice("switch", ["Momentary", "Toggle"])
+    specs = [
+        ("PLAYBACK LEVEL", 1, levels), ("OVERDUB LEVEL", 1, levels),
+        ("HIGH PASS", 0, filters), ("LOW PASS", 1, filters),
+        ("THRESHOLD", 0.13814111, ("float", -60, 0, "dB", [], 0.555000555)),
+        ("RECORD MODE", 1, toggle), ("OVERDUB MODE", 1, toggle),
+        ("DUPLICATE MODE", 1, choice("switch", ["Free", "Sync"])), ("PUNCH MODE", 1, toggle),
+        ("ROUTING MODE", 0, choice("rotarySwitch", "Grid|In 1|In 2|Ret 1|Ret 2|In 1/2|Ret 1/2|Out1|Out2|Out3|Out4|Out1/2|Out3/4|Multi".split("|"))),
+        ("QUANTIZE", 0, choice("rotarySwitch", ["OFF", "1 Beat"] + [f"{n} Beats" for n in [2,3,4,5,6,7,8,16]])),
+        ("MIDI CLOCK START", 0, choice("switch", ["OFF", "ON"])),
+        ("PRE ROLL", 0, choice("rotarySwitch", ["OFF", "1 BAR", "2 BARS", "4 BARS"])),
+        ("METRONOME MUTE", 0, choice("toggleButton", ["MUTE", "UNMUTE"])),
+        ("REC. LENGTH", 0, choice("rotarySwitch", ["OFF", "1 BAR"] + [f"{n} BARS" for n in range(2,33)])),
+    ]
+    return [dict(index=i, pos=i, name=name, values=[value]*8, assigned=False, type=kind,
+                 min=low, max=high, unit=unit, exponent=exp, options=opts, steps=len(opts) or None,
+                 normalized=unit=="Hz", integer=unit=="Hz")
+            for i,(name,value,(kind,low,high,unit,opts,exp)) in enumerate(specs,8)]
+
+
 def block(row, col, model):
     _, name, category = next(m for m in MODELS if m[0] == model)
     names = {
@@ -45,6 +71,7 @@ def block(row, col, model):
         3: ["MIX", "FEEDBACK"],
         4: ["MIX"],
         5: [],
+        27000: [],
     }[model]
     return dict(
         row=row,
@@ -54,7 +81,7 @@ def block(row, col, model):
         category=category,
         bypassAssigned=False,
         bypass=[False] * 8,
-        params=cabinet_params() if model == 5 else [
+        params=cabinet_params() if model == 5 else looper_params() if model == 27000 else [
             dict(
                 name=n,
                 index=i,
@@ -108,7 +135,7 @@ class Demo:
             name="Demo · Clean",
             identity="demo-0",
             lanes=[dict(input=1, output=19, mute=[False], controls=demo_route_controls(row)) for row in range(4)],
-            blocks=[block(0, 0, 1), block(0, 2, 2), block(0, 4, 3), block(0, 6, 5)],
+            blocks=[block(0, 0, 1), block(0, 2, 2), block(0, 4, 3), block(0, 6, 5), block(1, 6, 27000)],
             splits=[],
         )
         self.blank = dict(deepcopy(self.grid), blocks=[], name="Empty")

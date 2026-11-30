@@ -69,3 +69,54 @@ def utility_request(editor, action, data):
     if abs(values[scene if len(values) > 1 else 0] - value) > .003:
         raise ValueError("본체에서 템포 변경을 확인하지 못했습니다.")
     return actual
+
+
+def send_looper_cc(channel, cc, value=127):
+    """Send a single transport press to the Quad Cortex USB MIDI output."""
+    import os
+    import sys
+    from pathlib import Path
+    status = 0xb0 + channel - 1
+    if sys.platform == "linux":
+        from pyquadcortex.hid_ids import VENDOR_ID, PRODUCT_ID
+        ports = []
+        for node in Path("/sys/class/sound").glob("midiC*D*"):
+            for parent in node.resolve().parents:
+                if (parent / "idVendor").exists():
+                    ids = tuple(int((parent / key).read_text().strip(), 16)
+                                for key in ("idVendor", "idProduct"))
+                    if ids == (VENDOR_ID, PRODUCT_ID):
+                        ports.append(Path("/dev/snd") / node.name)
+                    break
+        if len(ports) == 1:
+            fd = os.open(ports[0], os.O_WRONLY | os.O_NONBLOCK)
+            try:
+                if os.write(fd, bytes((status, cc, value))) != 3:
+                    raise OSError("Incomplete MIDI message")
+            finally:
+                os.close(fd)
+            return
+    elif sys.platform == "win32":
+        import ctypes as c
+        class Caps(c.Structure):
+            _fields_ = [("mid", c.c_ushort), ("pid", c.c_ushort), ("version", c.c_uint32),
+                        ("name", c.c_wchar * 32), ("technology", c.c_ushort),
+                        ("voices", c.c_ushort), ("notes", c.c_ushort),
+                        ("channels", c.c_ushort), ("support", c.c_uint32)]
+        midi = c.windll.winmm
+        ports = []
+        for index in range(midi.midiOutGetNumDevs()):
+            caps = Caps()
+            if not midi.midiOutGetDevCapsW(index, c.byref(caps), c.sizeof(caps)) and "quad cortex" in caps.name.lower():
+                ports.append(index)
+        if len(ports) == 1:
+            handle = c.c_void_p()
+            if midi.midiOutOpen(c.byref(handle), ports[0], 0, 0, 0):
+                raise ValueError("Quad Cortex MIDI output is busy")
+            try:
+                if midi.midiOutShortMsg(handle, status | cc << 8 | value << 16):
+                    raise ValueError("Quad Cortex MIDI output failed")
+            finally:
+                midi.midiOutClose(handle)
+            return
+    raise ValueError("A single Quad Cortex USB MIDI output is required")

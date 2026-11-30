@@ -27,6 +27,10 @@ class LiveMeterFrames:
         self.transport = client._t
         self.lock = Lock()
         self.last_subscription = monotonic()
+        self.looper = pa.LooperStatus()
+        self.looper_target = None
+        self.block_levels = {}
+        self.block_subscriptions = {}
         self.gates = {}
         self.io = {}
         self.tuning = {}
@@ -35,7 +39,7 @@ class LiveMeterFrames:
         self.expression = {}
         self.settings = {}
         self.settings_revision = monotonic()
-        self.entries = [(pa.TunerMessage, None, self), (pa.GridMessage, lambda m: m.HasField("update_type") and
+        self.entries = [(pa.LooperMessage, None, self), (pa.TunerMessage, None, self), (pa.GridMessage, lambda m: m.HasField("update_type") and
                          m.update_type == pa.GridMessage.METER_UPDATE, self),
                         (pa.IOMeterMessage, None, self), (pa.IOSettingsMessage, None, self), (pa.GlobalEQMessage, None, self)]
         with self.transport._lock:
@@ -45,6 +49,10 @@ class LiveMeterFrames:
         from pyquadcortex.client import pa
         stamp = monotonic()
         with self.lock:
+            if isinstance(msg, pa.LooperMessage):
+                if msg.HasField("status"):
+                    self.looper.CopyFrom(msg.status)
+                return
             if isinstance(msg, pa.TunerMessage):
                 if msg.HasField("meter"):
                     self.packet_counts["pitch"] += 1
@@ -83,6 +91,12 @@ class LiveMeterFrames:
                         self.io[field.name] = (stamp, value)
             else:
                 for chain in msg.preset.chains:
+                    for model in chain.models:
+                        for param in model.params:
+                            if param.param_values and param.param_values[0].HasField("float_value"):
+                                v=param.param_values[0].float_value
+                                if 0 <= v <= 1:
+                                    self.block_levels[(chain.row,model.column,param.index)]=(stamp,v)
                     for model in chain.input_control:
                         for param in model.params:
                             if param.index == 2 and param.param_values:
