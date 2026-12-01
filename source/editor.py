@@ -1180,6 +1180,17 @@ class Editor:
                 before_frames = None
             self.edit(state, action, d)
         result = self.snapshot()
+        if action in ("move", "delete"):
+            from time import sleep
+            target = (d["toRow"], d["toCol"]) if action == "move" else (d["row"], d["col"])
+            expected = next(b["model"] for b in state["blocks"] if (b["row"], b["col"]) == (d["row"], d["col"])) if action == "move" else None
+            deadline = clock_seconds() + 1
+            while result["identity"] == state["identity"] and result["scene"] == state["scene"]:
+                actual = next((b["model"] for b in result["blocks"] if (b["row"], b["col"]) == target), None)
+                if actual == expected or clock_seconds() >= deadline:
+                    break
+                sleep(.05)
+                result = self.snapshot()
         if action in ("undo", "redo"):
             stack = self.edit_history[action]
             expected = stack[-1][0 if action == "undo" else 1] if stack else None

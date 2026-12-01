@@ -65,18 +65,16 @@ export function GridRouting({state,disabled,commit,open,selection,pair,singleRow
     function start(e){
       cancel();suppress=false;
       if(!e.isPrimary || e.button!==0 || e.target.closest(".port,.tile,.del,.route-node"))return;
-      const path=e.target.closest("[data-wire-row]");
-      const box=board.getBoundingClientRect();
-      const t=(e.clientY-box.top)/box.height*count+first;
-      if(!path && Math.abs(t-Math.floor(t)-.5)*box.height/count>12)return;
-      const lane=Number(path?.dataset.wireRow ?? Math.floor(t));
-      if(!path && !wire.current.querySelector('[data-wire-row="'+lane+'"]'))return;
-      const row=lane & ~1, part=path?.dataset.part || "start";
-      hold={x:e.clientX,y:e.clientY,timer:setTimeout(()=>{
+      const path=document.elementsFromPoint(e.clientX,e.clientY)
+        .find(node=>node.hasAttribute("data-wire-row") && wire.current.contains(node));
+      if (!path) return;
+      const lane=Number(path.dataset.wireRow);
+      const row=lane & ~1, part=path.dataset.part || "start";
+      hold={id:e.pointerId,x:e.clientX,y:e.clientY,timer:setTimeout(()=>{
         suppress=true;open(row,part);
       },550)};
     }
-    function move(e){if(hold && Math.hypot(hold.x-e.clientX,hold.y-e.clientY)>7)cancel()}
+    function move(e){if(hold?.id===e.pointerId && Math.hypot(hold.x-e.clientX,hold.y-e.clientY)>7)cancel()}
     function click(e){if(suppress){suppress=false;e.preventDefault();e.stopPropagation()}}
     function context(e){if(hold || suppress)e.preventDefault()}
     board.addEventListener("pointerdown",start,true);

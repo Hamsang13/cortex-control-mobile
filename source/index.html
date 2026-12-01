@@ -346,6 +346,8 @@
         user-select: none;
         -webkit-user-select: none;
       }
+      .board .tile, .board .tile * { -webkit-touch-callout: none; }
+      .board .tile img { pointer-events: none; -webkit-user-drag: none; }
       .param { -webkit-touch-callout:none; }
       .param small {
         position: absolute;
@@ -824,7 +826,7 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
       .device-tools .master-lock {display:grid;place-items:center;min-width:30px;min-height:36px}
       .master-dial span {position:absolute;font-size:10px;inset:0;display:grid;place-items:center}
       .wire-hit,.wire-branch {pointer-events:stroke;touch-action:none}
-      .cell {pointer-events:none}
+      .cell {pointer-events:auto}
       .cell button {pointer-events:auto}
       .port-list summary {margin:5px 3px;padding:9px;background:#303030;cursor:pointer;border-radius:4px}
       .port-list [aria-pressed=true],.panelhead [aria-pressed=true] {color:#70ed86;background:#141414}
@@ -1350,6 +1352,14 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
 .action-dialog .actions{display:flex;justify-content:flex-end;gap:6px}
 .action-dialog label{display:grid;gap:6px}.action-dialog p{margin:0}.action-dialog button[type=submit]{color:#65e585}
 .preset-name-editor form>button{justify-self:end;color:#65e585;min-width:68px}
+ .workspace.assigning{display:grid;grid-template-columns:clamp(200px,24vw,300px) minmax(0,1fr)}
+.workspace.assigning>.library-toggle{display:none}
+.workspace.assigning>.pedal-assign-panel{display:flex;position:static;flex-direction:column;gap:6px;width:auto;min-height:0;height:auto;overflow:auto;background:#202020;padding:8px}
+.pedal-assign-panel .pedal-title{background:#203624;color:#68e883;padding:8px;font-size:12px}
+.pedal-assign-panel .pedal-group{text-align:left;text-transform:uppercase;padding:8px}.pedal-group[aria-expanded=true]{color:#65e67c}
+.pedal-assign-panel label{display:flex;align-items:center;gap:6px;margin:4px}.pedal-assign-panel input[type=checkbox],.exp-assign-cell input{accent-color:#46e268}
+.pedal-assign-panel .pedal-done{align-self:center;min-width:90px}.exp-assign-cell>label,.exp-assign-cell>button{position:absolute;right:5px;top:3px;z-index:2}.exp-assign-cell>button{right:29px;color:#65e67c}
+@media(max-width:600px){.workspace.assigning{display:flex;flex-direction:column}.workspace.assigning>.pedal-assign-panel{max-height:38dvh;flex:none}.workspace.assigning>main{min-width:0}}
 </style>
   </head>
   <body>

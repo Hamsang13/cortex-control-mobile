@@ -24,7 +24,7 @@ function PedalRange({param,disabled,write}) {
     </div></div>;
 }
 
-export default function BlockMenu({block, blocks, disabled, action, query, copy, paste, onLooperReset, color}) {
+export default function BlockMenu({block, blocks, disabled, action, query, copy, paste, onLooperReset, onExpression, color}) {
   const [view, setView] = useState(null);
   const [loaded,setLoaded]=useState(null);
   const [names,setNames]=useState([]),[name,setName]=useState(""),[error,setError]=useState("");
@@ -51,7 +51,8 @@ export default function BlockMenu({block, blocks, disabled, action, query, copy,
       if(i===0){setWorking(true);const r=await query("block-presets");setNames(r.entries);setLoaded(r.loaded);setFactory(r.loaded?.id?r.loaded.factory:true);setEntry(null);setOperation("");setView("presets");}
       if(i===1){setName("");setView("save");}
       if(i===2){close();action("block-reset");}
-      if(i===3||i===4)setView(i===3?"expression":"stomp");
+      if(i===3){close();onExpression();}
+      if(i===4)setView("stomp");
       if(i===5 && looper){
         setWorking(true);
         await query("looper-reset",{previous:layout.order});
@@ -77,11 +78,8 @@ export default function BlockMenu({block, blocks, disabled, action, query, copy,
     catch(e){setError(e.message);}
     finally{setWorking(false);}
   }
-  const [pedal, setPedal] = useState(1);
   const [position, setPosition] = useState({});
   const trigger = useRef(null), popup = useRef(null);
-  const bypass = block.expressionBypass ?? {pedal:0,mode:0,delay:0,invert:false,latch:false};
-  const setBypass = changes => action("expression-bypass",changes);
   function close() { setView(null); trigger.current?.focus(); }
   useEffect(() => {
     if (!view) return;
@@ -153,8 +151,15 @@ export default function BlockMenu({block, blocks, disabled, action, query, copy,
         {["Latching","Momentary"].map((name,i)=><button key={name}
           disabled={disabled || (looper && i===1) || block.stomp==null || blocks.filter(b=>b.stomp===block.stomp).length!==1}
           aria-pressed={block.stomp!=null && !!block.momentary===!!i} onClick={()=>action("momentary",{value:!!i})}>{name}</button>)}</>}
-      {view==="expression" && <><div className="pedal-title"><strong>ASSIGN EXPRESSION PEDAL</strong><button aria-label="Close" onClick={close}>&times;</button></div>
-        {[1,2].map(n=><React.Fragment key={n}><button aria-expanded={pedal===n} onClick={()=>setPedal(n)}>Expression Pedal {n} (X{n})</button>
+
+    </div>,document.body)}</>;
+}
+
+export function ExpressionPanel({block,action,pedal,setPedal,disabled,close}) {
+  const bypass = block.expressionBypass ?? {pedal:0,mode:0,delay:0,invert:false,latch:false};
+  const setBypass = changes => action("expression-bypass",changes);
+  return <aside className="pedal-assign-panel" aria-label="Assign Expression Pedal"><div className="pedal-title"><strong>ASSIGN EXPRESSION PEDAL</strong><button aria-label="Close" onClick={close}>&times;</button></div>
+        {[1,2].map(n=><React.Fragment key={n}><button aria-expanded={pedal===n} className="pedal-group" onClick={()=>setPedal(pedal===n?0:n)}>Expression Pedal {n} (X{n})</button>
           {pedal===n && <><b>{block.name}</b><label><input type="checkbox" checked={bypass.pedal===n} disabled={disabled}
             onChange={()=>setBypass({pedal:bypass.pedal===n?0:n})}/>BYPASS</label>
             {bypass.pedal===n && <div><label>Switch on…<select value={bypass.mode} disabled={disabled}
@@ -165,13 +170,11 @@ export default function BlockMenu({block, blocks, disabled, action, query, copy,
                 onBlur={e=>{if(e.target.value!=="" && e.target.validity.valid && e.target.valueAsNumber!==bypass.delay)setBypass({delay:e.target.valueAsNumber})}}/>ms</label>
               <label><input type="checkbox" checked={bypass.latch} disabled={disabled || bypass.mode!==1}
                 onChange={e=>setBypass({latch:e.target.checked})}/>Latch Emulation</label></div>}
-            {block.params.filter(p=>!p.textOptions && p.type!=="grMeter" && p.expressionAllowed!==false).map(p=>{
-            return <div className="pedal-parameter" key={p.index}><label><input type="checkbox" checked={!!p.expression} disabled={disabled}
-              onChange={()=>action("expression",{index:p.index,pedal:p.expression?0:n})}/>{p.name}</label>
+            {block.params.filter(p=>!p.textOptions && p.type!=="grMeter" && p.expressionAllowed!==false && p.expression===n).map(p=>{
+            return <div className="pedal-parameter" key={p.index}><span>{p.name}</span><button aria-label={"Remove "+p.name+" assignment"} disabled={disabled} onClick={()=>action("expression",{index:p.index,pedal:0})}>&times;</button>
               {!!p.expression && <><button className="pedal-id" aria-label={p.name+" pedal X"+p.expression} disabled={disabled}
                 onClick={()=>action("expression",{index:p.index,pedal:3-p.expression})}>X{p.expression}</button>
                 <PedalRange param={p} disabled={disabled} write={(field,value)=>action("expression",{index:p.index,pedal:p.expression,[field]:value})}/></>}</div>;
-          })}</>}</React.Fragment>)}
-        <button onClick={close}>Done</button></>}
-    </div>,document.body)}</>;
+          })}<select aria-label={"Assign parameter to X"+n} value="" disabled={disabled} onChange={e=>action("expression",{index:Number(e.target.value),pedal:n})}><option value="" disabled>Assign parameter&hellip;</option>{block.params.filter(p=>!p.textOptions && p.type!=="grMeter" && p.expressionAllowed!==false && p.expression!==n).map(p=><option key={p.index} value={p.index}>{p.name}</option>)}</select></>}</React.Fragment>)}
+<button className="pedal-done" onClick={close}>Done</button></aside>;
 }

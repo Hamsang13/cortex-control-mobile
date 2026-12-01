@@ -14,7 +14,7 @@ import BluetoothRemote from "./BluetoothRemote";
 import {useSettingsLanguage} from "./settingsLanguage";
 import DeviceSettings from "./DeviceSettings";
 import IOSettings from "./IOSettings";
-import BlockMenu from "./BlockMenu";
+import BlockMenu, {ExpressionPanel} from "./BlockMenu";
 import CabinetPanel from "./CabinetPanel";
 import {MeterProvider, PublishMeters, useMeterFrame, hidReading, meterReading, MeterTrack, outputReadings, physicalInputs, physicalOutputs} from "./SignalTrack";
 import DeviceToolbar from "./DeviceToolbar";
@@ -53,8 +53,7 @@ function family(name = "") {
 }
 import pluginNames from "./plugin-names.json";
 const gridPluginLabels = {1:"NAM",3:"PLI",4:"PAR",5:"NOL",9:"WON",10:"GOJ",11:"SLO",12:"HEN",13:"PET",15:"RAB",20:"MIS",21:"MAY"};
-const captureIconByDevice = {1:"amp", 2:"amp", 3:"amp", 5:"capturePedal", 6:"capturePedal", 7:"compressor", 8:"capturePedal"};
-const capturePedalIcon = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect x="3" y="3" width="42" height="42" rx="9" fill="#101010" stroke="#aaa"/><g fill="none" stroke="#ddd" stroke-width="1.5"><rect x="16" y="10" width="16" height="28" rx="2"/><circle cx="20" cy="15" r="1.5"/><circle cx="28" cy="15" r="1.5"/><path d="M18 23h12v10H18z"/></g></svg>');
+const captureIconByDevice = {1:"amp", 2:"amp", 3:"captureAmpCab", 5:"capturePedal", 6:"capturePedal", 7:"compressor", 8:"capturePedal"};
 function Icon({ category, name = "", plugin, captureDevice, rail = false, selected = false }) {
   const map = {
     plugins: "plugin",
@@ -74,7 +73,7 @@ function Icon({ category, name = "", plugin, captureDevice, rail = false, select
         : null;
   const key = captureIconByDevice[captureDevice] || special || map[cat] || cat;
   const source =
-    (key === "capturePedal" && capturePedalIcon) || icons[key + (rail ? "Rail" : plugin ? "Plugin" : "")] ||
+    icons[key + (rail ? "Rail" : plugin ? "Plugin" : "")] ||
     icons[key] ||
     icons.utility;
   const iconSource = React.useMemo(() => {
@@ -549,7 +548,9 @@ function ParameterControl(props) {
   }
   return p.expression ? <ExpressionKnob {...props}/> : <Knob {...props}/>;
 }
+const ExpressionAssignment=React.createContext(null);
 function BlockParameter(props){
+  const assignment=React.useContext(ExpressionAssignment);
   const p=props.p;
   const [help,setHelp]=useState(false);
   const ref=useRef(null);
@@ -561,6 +562,9 @@ function BlockParameter(props){
   },[help]);
   if(p.type==="grMeter")return <ReductionMeter p={p} target={props.meterTarget}/>;
   const control=<ParameterControl {...props}/>;
+  if(assignment && !p.textOptions && p.expressionAllowed!==false)return <div className="param-help-cell exp-assign-cell">{control}
+    <label><input type="checkbox" aria-label={"Assign "+p.name+" to expression pedal"} checked={!!p.expression} onChange={()=>assignment.write(p,p.expression?0:assignment.pedal||1)}/></label>
+    {!!p.expression && <button aria-label={"Switch "+p.name+" expression pedal"} onClick={()=>assignment.write(p,3-p.expression)}>X{p.expression}</button>}</div>;
   if(!p.tooltip)return control;
   return <div className="param-help-cell" ref={ref}>{control}<button className="param-info" type="button" aria-label={p.name+" info"}
     aria-expanded={help} onClick={()=>setHelp(!help)}>i</button>{help&&<span role="tooltip">{p.tooltip.split(/<br\s*\/?\s*>/i).map((line,i)=><React.Fragment key={i}>{i>0&&<br/>}{line}</React.Fragment>)}</span>}</div>;
@@ -2116,12 +2120,27 @@ function App() {
     G(0);
   }
   function remember(action, d, done) {
-    const selection = picked;
-    return run(action, d, (result) => {
-      history.current.undo.push(selection);
-      history.current.redo = [];
-      done?.(result);
-    });
+    if ((action === "move" || action === "delete") && latest.current?.audition) {
+      const verb = action === "move" ? "move" : "delete";
+      askAction({
+        title: "Accept audition and " + verb + " block?",
+        message: "This keeps the auditioned sound in the grid. Cancel to continue auditioning.",
+        action: "Accept and " + verb,
+        apply: async () => {
+          if (await run("audition-accept")) applyEdit();
+        },
+      });
+      return;
+    }
+    return applyEdit();
+
+    function applyEdit() {
+      return run(action, d, (result) => {
+        history.current.undo.push(picked);
+        history.current.redo = [];
+        done?.(result);
+      });
+    }
   }
   function placeModel(model, target, audition=false) {
     clearTimeout(modelHintTimer.current);
@@ -2200,7 +2219,16 @@ function App() {
   function paste(row,col){
     if(canPaste)return remember("block-paste",{row,col,clipboard:copied.key},()=>P({row,col}));
   }
-  const editorMenu = active && <BlockMenu key={[s.identity,active.row,active.col,active.model].join("-")} block={active} blocks={s.blocks} disabled={paused||!!s.audition} action={blockAction} query={queryBlock} color={style(active.category)[2]} onLooperReset={()=>setLooperLayoutVersion(v=>v+1)} copy={key=>setCopied({session:s.usbSession,key})} paste={canPaste?()=>paste(active.row,active.col):null}/>;
+  const [assignmentKey,setAssignmentKey]=useState(null),[assignmentPedal,setAssignmentPedal]=useState(1);
+  const selectedKey=active && JSON.stringify([s.usbSession,s.identity,active.row,active.col,active.model]);
+  const assigning=!!selectedKey && assignmentKey===selectedKey && !paused && !performanceLocked && !s.audition && (!gig||paramsOpen);
+  useEffect(()=>{if(!assigning)setAssignmentKey(null);},[assigning]);
+  useEffect(()=>{
+    if(!assigning)return;
+    const escape=e=>{if(e.key==="Escape")setAssignmentKey(null)};
+    window.addEventListener("keydown",escape);return ()=>window.removeEventListener("keydown",escape);
+  },[assigning]);
+  const editorMenu = active && <BlockMenu key={[s.identity,active.row,active.col,active.model].join("-")} onExpression={()=>{setAssignmentPedal(1);setAssignmentKey(selectedKey)}} block={active} blocks={s.blocks} disabled={paused||!!s.audition} action={blockAction} query={queryBlock} color={style(active.category)[2]} onLooperReset={()=>setLooperLayoutVersion(v=>v+1)} copy={key=>setCopied({session:s.usbSession,key})} paste={canPaste?()=>paste(active.row,active.col):null}/>;
   function blockAction(a, d = {}, done) {
     if (a==="assign") return queueEditorEdit(a,{index:d.index},done);
     if (active) return queueEditorEdit(a,d,done);
@@ -2431,12 +2459,12 @@ function App() {
         </form>}
         {usbPaused && <button onClick={toggleUsb} disabled={busy}>{t("USB 연결")}</button>}
       </section>}
-      {(!paused || hadConnection.current) && <div inert={paused} className={"workspace"+(libraryOpen?" library-open":"")}>
+      {(!paused || hadConnection.current) && <ExpressionAssignment.Provider value={assigning?{pedal:assignmentPedal,write:(p,pedal)=>blockAction("expression",{index:p.index,pedal})}:null}><div inert={paused} className={"workspace"+(assigning?" assigning":"")+(libraryOpen?" library-open":"")}>
         <button disabled={performanceLocked} ref={libraryToggle} className="library-toggle" aria-controls="block-library"
           aria-expanded={libraryOpen} aria-label={libraryOpen?"라이브러리 닫기":"라이브러리 열기"}
           onClick={()=>setLibraryOpen(v=>!v)}><span aria-hidden="true"/></button>
         {
-          <aside inert={performanceLocked} id="block-library" aria-label="블록 라이브러리" className={category && !route ? "expanded" : ""}>
+          assigning ? <ExpressionPanel block={active} action={blockAction} pedal={assignmentPedal} setPedal={setAssignmentPedal} close={()=>setAssignmentKey(null)}/> : <aside inert={performanceLocked} id="block-library" aria-label="블록 라이브러리" className={category && !route ? "expanded" : ""}>
             <div className="rail">
                 {categories.map((c) => (
                   <button
@@ -2588,6 +2616,9 @@ function App() {
                           <div
                             key={col}
                             data-cell={cell}
+                            onClick={e => {
+                              if (e.target === e.currentTarget) select(row, col);
+                            }}
                             className={
                               "cell " +
                               (selected ? "target " : "") +
@@ -2607,6 +2638,7 @@ function App() {
                                   data-muted-block={Boolean(b.muteBypass && b.bypass[s.scene])}
                                   aria-label={productName ? b.name + " ? " + productName : b.name}
                                   aria-pressed={selected}
+                                  onContextMenu={(e) => e.preventDefault()}
                                   onPointerDown={(e) => !performanceLocked && gesture(e, b)}
                                   onClick={(e) => {
                                     if (performanceLocked || e.detail === 0) select(row, col);
@@ -2739,13 +2771,13 @@ function App() {
             </>
           }
         </main>
-      </div>}
+      </div></ExpressionAssignment.Provider>}
       {!paused && <><footer>
         <FooterTools report={T} {...{api,paused,busy,run,refresh,acceptTempo,cpu,setCpu,overlay,setOverlay}} s={liveState || (usbPaused ? preview : null)} />
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.5</span>
+        <span className="foot-version">Cortec Remote v0.11.6</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
