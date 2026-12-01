@@ -9,7 +9,7 @@ const options = {
 const bound = (v,min,max) => Math.max(min,Math.min(max,v));
 const sceneLetters = [..."ABCDEFGH"];
 
-export default function FooterTools({report,api,s,paused,run,refresh,cpu,setCpu,overlay,setOverlay}) {
+export default function FooterTools({report,api,s,paused,run,refresh,acceptTempo,cpu,setCpu,overlay,setOverlay}) {
   const [panel,open] = useState(""), [globalTempo,setGlobal] = useState(null),
     [tuner,setTuner] = useState({}), [hz,pitch] = useState(null),
     [reference,calibrate] = useState(null), [cents,showCents] = useState(true),
@@ -20,10 +20,10 @@ export default function FooterTools({report,api,s,paused,run,refresh,cpu,setCpu,
   const [scope,setScope] = useState(null);
   const global = (panel === "tempo" ? scope : null) ?? (preset[1] >= .5);
   const locked = paused || !s || global;
-  const tempoEdits = useQueuedSettings(!locked && JSON.stringify([s.identity,s.scene]),preset,
+  const tempoEdits = useQueuedSettings(!locked && JSON.stringify([s.usbSession,s.identity,s.scene]),preset,
     async (index,value)=>{
-      const result=await api("set-tempo",{index,value,global,identity:s.identity,scene:s.scene});
-      await refresh();
+      const result=await api("set-tempo",{index,value,global,identity:s.identity,scene:s.scene,usbSession:s.usbSession});
+      acceptTempo(s,result);
       return Object.fromEntries(Object.entries(result).map(([k,v])=>[k,v[s.scene]??v[0]]));
     },()=>{},async e=>{report(e.message);await refresh()});
   const values = global ? (globalTempo || {}) : {...preset,...tempoEdits.draft};
@@ -95,12 +95,16 @@ export default function FooterTools({report,api,s,paused,run,refresh,cpu,setCpu,
   function write(index,value){
     if (!locked) return tempoEdits.enqueue([[index,value]]);
   }
-  function tap(){
-    const now=performance.now(), a=taps.current;
+  useEffect(()=>{taps.current=[]},[s?.usbSession,s?.identity,s?.scene,locked]);
+  function tap(now){
+    const a=taps.current;
     if(a.length && now-a[a.length-1]>1600)a.length=0;
     a.push(now);if(a.length>5)a.shift();
-    if(a.length>1)write(0,(bound(Math.round(60000*(a.length-1)/(now-a[0])),40,240)-40)/200);
+    if(a.length>1 && !locked)tempoEdits.enqueue([[0,(bound(Math.round(60000*(a.length-1)/(now-a[0])),40,240)-40)/200]],true);
   }
+  const tapButton=<button disabled={locked} style={{touchAction:"manipulation"}}
+    onPointerDown={e=>{if(e.isPrimary && e.button===0)tap(e.timeStamp)}}
+    onClick={e=>{if(e.detail===0)tap(e.timeStamp)}}>TAP</button>;
   const ref=reference ?? tuner.reference ?? 440;
   const midi=hz ? 69+12*Math.log2(hz/ref) : null;
   const note=midi==null ? "—" : ["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"][(Math.round(midi)%12+12)%12]+(Math.floor(Math.round(midi)/12)-1);
@@ -127,7 +131,7 @@ export default function FooterTools({report,api,s,paused,run,refresh,cpu,setCpu,
   return <>
     <button onClick={()=>toggle("tuner")}>TUNER {mini && note}</button>
     <button onClick={()=>toggle("tempo")}>TEMPO</button>
-    <strong className="foot-bpm">{bpm ?? "—"}</strong>{stepper}<button disabled={locked} onClick={tap}>TAP</button>
+    <strong className="foot-bpm">{bpm ?? "—"}</strong>{stepper}{tapButton}
     <button aria-pressed={overlay} title={cpu?.estimated?"모델별 DSP 비용으로 계산한 추정치":"DSP 사용률"} onClick={()=>setOverlay(!overlay)}>CPU {cpu?.total==null?"—":Math.round(cpu.total)+"%"}</button>
     {panel && <div className="shade utility-shade" onClick={()=>open("")}><section className="utility" role="dialog" aria-modal="true" aria-label={panel} onClick={e=>e.stopPropagation()}>
       <header><strong>{panel==="tempo"?"Tempo":"Tuner"}</strong>
@@ -141,7 +145,7 @@ export default function FooterTools({report,api,s,paused,run,refresh,cpu,setCpu,
         <div className="util-tabs">{["Global","Preset"].map((v,i)=><button key={v} aria-pressed={global===(i===0)} onClick={()=>setScope(i===0)}>{v}</button>)}</div>
         {global && <small>Global · 본체 설정 읽기 전용</small>}
         <div className="util-scenes">{sceneLetters.map((l,i)=><button key={l} aria-pressed={s?.scene===i} disabled={locked || global} onClick={()=>run("scene",{target:i})}>{l}</button>)}</div>
-        <div className="util-tempo"><b>{bpm ?? "—"}</b>{stepper}<button disabled={locked} onClick={tap}>TAP</button></div>
+        <div className="util-tempo"><b>{bpm ?? "—"}</b>{stepper}{tapButton}</div>
         <div className="util-options">{[[8,"Sound"],[6,"Time Signature"],[7,"Subdivisions"],[9,"Routing"]].map(([i,label])=><label key={i}>{label}<select disabled={locked} value={Math.round(values[i]*(options[i].length-1)) || 0} onChange={e=>write(i,Number(e.target.value)/(options[i].length-1))}>{options[i].map((x,n)=><option key={x} value={n}>{x}</option>)}</select></label>)}
         {[[3,"Volume", Math.round(10*(-60+69*(values[3]||0)**(1/3.5)))/10+" dB"],[5,"Pan",Math.round(((values[5]??.5)*2-1)*100)||"C"]].map(([i,label,display])=><label key={i}>{label} · {display}<input key={values[i]} type="range" min="0" max="1" step=".001" disabled={locked} defaultValue={values[i]} onPointerUp={e=>write(i,Number(e.target.value))} onKeyUp={e=>write(i,Number(e.target.value))}/></label>)}</div>
         <div className="util-beats" aria-label={beats+" beats"}>{Array.from({length:beats},(_,i)=><i key={i} className={playing && i===beat?"active":""}/>)}</div>

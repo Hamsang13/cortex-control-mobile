@@ -1,7 +1,7 @@
 import React,{useEffect,useState} from "react";
 import {bluetoothMode} from "./bleTransport";
 
-export default function OfflineUpdate({api,t}) {
+export default function OfflineUpdate({api,t,children}) {
   const [file,setFile]=useState(null), [message,setMessage]=useState(""), [busy,setBusy]=useState(false);
   const [available,setAvailable]=useState(false), [release,setRelease]=useState(null);
   const [checking,setChecking]=useState(false),[attempt,recheck]=useState(0),[notice,setNotice]=useState("");
@@ -17,9 +17,9 @@ export default function OfflineUpdate({api,t}) {
   useEffect(()=>{
     if(!available)return;
     let active=true;
-    setChecking(true);setRelease(null);setNotice(t("GitHub에서 새 빌드를 확인하는 중…"));
+    setChecking(true);setRelease(null);setNotice("");
     api("online-check").then(info=>{
-      if(active){setRelease(info);setNotice(info.available?t("설치 가능한 빌드")+" "+info.build.slice(0,7):t("최신 빌드입니다."));}
+      if(active)setRelease(info);
     }).catch(e=>{if(active)setNotice(e.message)}).finally(()=>{if(active)setChecking(false)});
     return ()=>{active=false};
   },[available,attempt,api]);
@@ -49,13 +49,14 @@ export default function OfflineUpdate({api,t}) {
       throw Error(t("기동 확인이 지연되었습니다. 잠시 후 설정을 다시 열어 주세요."));
     }catch(e){setMessage(e.message)}finally{setBusy(false)}
   }
-  if(!available)return null;
-  return <section className="pi-update-panel"><h3>{t("온라인 앱 업데이트")}</h3><p role="status">{notice}</p>
+  return <>{available && <section className="pi-update-panel"><h3>{t("온라인 앱 업데이트")}</h3><p role="status">{checking ? t("새 버전을 확인하는 중…") : release ? <>{t(release.available ? "설치 가능한 버전" : "최신 버전")} {release.version && "v"+release.version.replace(/^v/i,"")}</> : notice}</p>
     <button disabled={busy||checking} onClick={()=>recheck(v=>v+1)}>{t("다시 확인")}</button>
     {release?.available&&<button className="install-update" disabled={busy||checking} onClick={()=>apply(true)}>{t("업데이트 설치")}</button>}
-    {!bluetoothMode&&<><h3>{t("오프라인 앱 업데이트")}</h3>
+    </section>}
+    {children}
+    {available && <section className="pi-update-panel">{!bluetoothMode&&<><h3>{t("오프라인 앱 업데이트")}</h3>
     <label>{t("업데이트 ZIP")} <input type="file" accept=".zip,application/zip" disabled={busy}
       onChange={e=>setFile(e.target.files[0]||null)}/></label>
     <button disabled={!file||busy} onClick={()=>apply(false)}>{t("업데이트 적용")}</button></>}
-    <p role="status">{message}</p></section>;
+    <p role="status">{message}</p></section>}</>;
 }

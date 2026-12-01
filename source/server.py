@@ -1095,7 +1095,7 @@ class Handler(BaseHTTPRequestHandler):
                               browsers=BROWSERS.browsers() if direct and same_origin and BROWSERS else [])
             else:
                 result = operate(action, data)
-                if current and action == "pi-set" and "reconnect" in result and not data.get("key"):
+                if current and action == "pi-set" and "reconnect" in result and not data.get("key") and result["hostname"] == socket.gethostname().lower() and address(result["url"])[1] == PORT:
                     result["reconnect"]["url"] = remote_url({"url":result["url"]})+"/"
                 if current and action == "external-wifi" and isinstance(result,dict):
                     result.pop("accessKey", None)

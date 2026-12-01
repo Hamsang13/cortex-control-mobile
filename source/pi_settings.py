@@ -177,6 +177,17 @@ def address(url):
     return str(ip), parsed.port
 
 
+def validate_hostname(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name):
+        raise ValueError("Use 1–63 lowercase letters, numbers or internal hyphens for the device name.")
+    return name
+
+
+def hostname_supported():
+    helper = Path("/usr/local/lib/qc-desk/pi_settings.py")
+    return helper.is_file() and "def validate_hostname(" in helper.read_text(encoding="utf8")
+
+
 def validate(config):
     ssid, wifi, key = (config[k] for k in ("ssid", "wifi", "key"))
     if not ssid.strip() or not ssid.isprintable() or len(ssid.encode()) > 32:
@@ -186,6 +197,8 @@ def validate(config):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", key):
         raise ValueError("접속 키는 영문·숫자·밑줄·하이픈 16~128자로 입력하세요.")
     address(config["url"])
+    if "hostname" in config:
+        validate_hostname(config["hostname"])
     return config
 
 
@@ -235,7 +248,14 @@ def pi_request(path, data, save):
         return {"available": False}
     with LOCK:
         config = read_config(path)
+        supported = hostname_supported()
+        hostname = config.get("hostname", socket.gethostname().lower())
         if save:
+            requested = data.get("hostname", hostname)
+            if requested != hostname:
+                if not supported:
+                    raise ValueError("Update the device network helper first.")
+                config["hostname"] = validate_hostname(requested)
             if data.get("revision") != config["revision"]:
                 raise ValueError("다른 화면에서 접속 설정이 바뀌었습니다. 다시 열어 주세요.")
             for field in ("ssid", "url", "wifi", "key"):
@@ -247,14 +267,20 @@ def pi_request(path, data, save):
             config["revision"] = secrets.token_hex(8)
             write_config(path, config)
         result = {k: config[k] for k in ("ssid", "url", "revision")} | {"available": True}
+        result.update(hostname=config.get("hostname", hostname), hostnameSupported=supported)
         if save:
-            result["reconnect"] = {"url": config["url"].rstrip("/") + "/#" + config["key"],
+            target = config["url"].rstrip("/")
+            if config.get("hostname"):
+                target = f"http://{config['hostname']}.local:{address(config['url'])[1]}"
+            result["reconnect"] = {"url": target + "/#" + config["key"],
                                    "proof": boot_proof(config)}
         return result
 
 
 def apply_network(config):
     ip, _ = address(config["url"])
+    if config.get("hostname") and config["hostname"] != socket.gethostname().lower():
+        subprocess.run(["/usr/bin/hostnamectl", "set-hostname", validate_hostname(config["hostname"])], check=True)
     run = lambda args, **kw: subprocess.run(["/usr/bin/nmcli", *args], check=True,
                                             stderr=subprocess.DEVNULL, **kw)
     run(["connection", "modify", PROFILE,

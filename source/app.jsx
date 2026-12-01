@@ -1465,6 +1465,12 @@ function App() {
     pointer = useRef(null),
     sceneNext = useRef(null),
     reading = useRef(false);
+  function acceptTempo(source,tempo) {
+    const current=latest.current;
+    if (!current || current.identity!==source.identity || current.scene!==source.scene || current.usbSession!==source.usbSession) return;
+    epoch.current++;
+    accept({...current,tempo,dirty:true});
+  }
   function accept(next) {
     if (latest.current?.identity !== next.identity || latest.current?.usbSession !== next.usbSession) {
       const selected=lastLooper.current;
@@ -2723,11 +2729,11 @@ function App() {
         </main>
       </div>}
       {!paused && <><footer>
-        <FooterTools report={T} {...{api,paused,busy,run,refresh,cpu,setCpu,overlay,setOverlay}} s={liveState || (usbPaused ? preview : null)} />
+        <FooterTools report={T} {...{api,paused,busy,run,refresh,acceptTempo,cpu,setCpu,overlay,setOverlay}} s={liveState || (usbPaused ? preview : null)} />
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.3</span>
+        <span className="foot-version">Cortec Remote v0.11.4</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());

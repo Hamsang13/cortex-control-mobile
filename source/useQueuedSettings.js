@@ -9,11 +9,15 @@ export function useQueuedSettings(scope, values, write, accept, recover) {
     setDraft({});
     return () => { queue.current = []; };
   }, [scope]);
-  async function enqueue(entries) {
+  async function enqueue(entries, replacePending=false) {
     if (!scope || !entries.length) return;
     const batch = queue.current;
     const running = batch.length > 0;
-    batch.push(...entries);
+    if (replacePending && entries.length===1 && batch.length>1 && batch.at(-1)[0]===entries[0][0]) {
+      batch[batch.length-1]=entries[0];
+    } else {
+      batch.push(...entries);
+    }
     setDraft(Object.fromEntries(batch));
     if (running) return;
     let confirmed = values;
