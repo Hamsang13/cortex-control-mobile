@@ -52,6 +52,7 @@ function family(name = "") {
   return name;
 }
 import pluginNames from "./plugin-names.json";
+const gridPluginLabels = {1:"NAM",3:"PLI",4:"PAR",5:"NOL",9:"WON",10:"GOJ",11:"SLO",12:"HEN",13:"PET",15:"RAB",20:"MIS",21:"MAY"};
 function Icon({ category, name = "", plugin, rail = false, selected = false }) {
   const map = {
     plugins: "plugin",
@@ -2561,6 +2562,8 @@ function App() {
                         const b = at(row, col),
                           selected = picked?.row === row && picked?.col === col,
                           cell = row + ":" + col;
+                        const plugin = b && (b.plugin || lib.models.find(m => m.model === b.model)?.plugin);
+                        const productName = plugin && (pluginNames[plugin] || "Plugin");
                         return (
                           <div
                             key={col}
@@ -2582,7 +2585,7 @@ function App() {
                                   title={overlay && Number.isFinite(cpu?.columns?.[row]?.[col])
                                     ? b.name+" · CPU "+cpu.columns[row][col].toFixed(1)+"%" : b.name}
                                   data-muted-block={Boolean(b.muteBypass && b.bypass[s.scene])}
-                                  aria-label={b.name}
+                                  aria-label={productName ? b.name + " ? " + productName : b.name}
                                   aria-pressed={selected}
                                   onPointerDown={(e) => !performanceLocked && gesture(e, b)}
                                   onClick={(e) => {
@@ -2595,12 +2598,9 @@ function App() {
                                     selected={selected}
                                     category={b.category}
                                     name={b.name}
-                                    plugin={
-                                      lib.models.find(
-                                        (m) => m.model === b.model,
-                                      )?.plugin
-                                    }
+                                    plugin={plugin}
                                   />
+                                  {Boolean(plugin) && <span className="grid-plugin-label" title={productName} style={{backgroundColor:style(b.category)[2]}}>{gridPluginLabels[plugin] || "PLG"}</span>}
                                 </button>
                                 <button
                                   disabled={performanceLocked} className="del"
