@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 from queue import Empty, SimpleQueue
-from threading import Event, Lock
+from threading import Event, Lock, Timer
 from time import monotonic as clock_seconds
 import xml.etree.ElementTree as ET
 
@@ -189,7 +189,8 @@ def model_params(block, model, metadata):
                 pos=int(ui.get("displayPos", ui.get("isplayPos", spec.index))),
                 expressionAllowed=ui.get("expAssignable") != "false",
                 defaultNormalized=((spec.default-spec.minimum)/(spec.maximum-spec.minimum))**(1/exponent)
-                    if model.category_id==4 and exponent and spec.maximum>spec.minimum and spec.minimum<=spec.default<=spec.maximum else None,
+                    if "defaultValue" in ui and exponent and exponent>0 and not ui.get("xValues")
+                    and spec.maximum>spec.minimum and spec.minimum<=spec.default<=spec.maximum else None,
                 tooltip=ui.get("tooltip"), endpoints=[ui.get(k) for k in ("min_string","mid_string","max_string")],
                 curve=skew if skew in ("LOG_SKEW","INV_LOG_SKEW") else None,
                 points=[[float(v) for v in ui[k].split(",")] for k in ("xValues","yValues")] if ui.get("xValues") and ui.get("yValues") else None,
@@ -257,11 +258,20 @@ def route_params(chain, qc, metadata):
     return result
 
 
+def secondary_assignment(assignment):
+    # CorOS 4.1 adds StompModeAssignment.type (field 4, SECONDARY = 1).
+    if "type" in assignment.DESCRIPTOR.fields_by_name:
+        return assignment.type == 1
+    from google.protobuf.unknown_fields import UnknownFieldSet
+    return any(f.field_number==4 and f.wire_type==0 and f.data==1 for f in UnknownFieldSet(assignment))
+
+
 def read_grid(api, qc, metadata, preset=None):
     if preset is None:
         preset = qc.read_current_preset()
     blocks = []
-    stomps = {(a.row, a.column): a.footswitch for a in api.stomp_assignments(preset)}
+    stomps = {(a.row,a.column):a.stomp_index for a in preset.stomp_mode_assignments if not secondary_assignment(a)}
+    secondary = {(a.row,a.column):a.stomp_index for a in preset.stomp_mode_assignments if secondary_assignment(a)}
     lanes = []
     for row, chain in enumerate(preset.chains):
         lanes.append(dict(
@@ -295,10 +305,12 @@ def read_grid(api, qc, metadata, preset=None):
                     col=col,
                     model=block.hash,
                     name=capture_name or (model.name if model else str(block.hash)),
+                    legacy=bool(model and model.superseded),
                     capture=capture_key,
                     category=model.category if model else "Other",
                     expressionBypass=expression_bypass,
                     stomp=stomps.get((row,col)),
+                    secondaryStomp=secondary.get((row,col)),
                     momentary=(row,col) in stomps and bool(preset.stomp_is_momentary.get(stomps[row,col], False)),
                     **({"irSlots": [
                         {field: next((v.string_value for v in block.params[index].param_values
@@ -331,6 +343,7 @@ def read_grid(api, qc, metadata, preset=None):
             )
             for i in range(8)
         ],
+        stompLabels=dict(preset.stomp_labels), singleStompLabels=dict(preset.single_stomp_labels),
         defaultScene=int(preset.default_scene),
         blocks=blocks,
         lanes=lanes,
@@ -449,6 +462,73 @@ class StartupData:
         self.qc._t.send(msg)
 
 
+class GigState:
+    def __init__(self):
+        self.lock = Lock()
+        self.mode = None
+        self.cycle = []
+        self.shown = None
+        self.location = None
+        self.pressed = {}
+
+    def footswitch(self, transport, index, owner, phase):
+        from pyquadcortex.client import pa
+        def send(down):
+            transport.send(pa.GigViewButtonMessage(action=pa.MessageAction.UPDATE,button_index=index,pressed=down))
+        def expire():
+            with self.lock:
+                if self.pressed.get(index) == (owner,timer):
+                    del self.pressed[index]
+                    try:
+                        send(False)
+                    except OSError:
+                        pass
+        with self.lock:
+            previous = self.pressed.get(index)
+            if previous and previous[0] != owner:
+                raise ValueError("Footswitch is already held")
+            if previous:
+                previous[1].cancel()
+            if phase == "up":
+                if previous:
+                    del self.pressed[index]
+                    send(False)
+                return
+            if not previous:
+                if phase != "down":
+                    raise ValueError("Footswitch hold expired")
+                send(True)
+            timer = Timer(3,expire)
+            timer.daemon = True
+            self.pressed[index] = (owner,timer)
+            timer.start()
+
+    def release_all(self, transport):
+        with self.lock:
+            active = list(self.pressed.items())
+        for index,(owner,_) in active:
+            self.footswitch(transport,index,owner,"up")
+
+    def append(self, message):
+        from pyquadcortex.client import pa
+        with self.lock:
+            if isinstance(message,pa.SetlistPositionMessage):
+                folder = message.folder_key.rstrip("/") or (self.location or {}).get("folder")
+                if folder and message.HasField("position"):
+                    self.location = {"folder":folder, "slot":int(message.position)}
+            elif isinstance(message,pa.ShowGigViewMessage):
+                self.shown = bool(message.show)
+            else:
+                if message.HasField("mode") or not message.available_modes.modes or self.mode is None:
+                    self.mode = int(message.mode)
+                if message.available_modes.modes:
+                    self.cycle = list(message.available_modes.modes)
+
+    def state(self):
+        with self.lock:
+            return dict(mode=self.mode,cycle=self.cycle.copy(),shown=self.shown,location=self.location)
+
+
 def connect_editor(api):
     from pyquadcortex.client import QuadCortex, pa
     from pyquadcortex.session import open_device
@@ -470,6 +550,8 @@ def connect_editor(api):
     device = open_device()
     transport = EditorTransport(device)
     qc = QuadCortex(transport, _owned_resources=[device.close, transport.stop])
+    qc.gig = GigState()
+    transport._collectors.extend((cls,None,qc.gig) for cls in (pa.ModeMessage,pa.ShowGigViewMessage,pa.SetlistPositionMessage))
     try:
         transport.start()
         deadline = clock_seconds() + 30
@@ -506,6 +588,8 @@ class Editor:
         expand_model_clones(root)
         qc._catalog = parse_model_repo(ET.tostring(root, encoding="utf-8"))
         self.versions=model_versions(root)
+        self.secondary_params={int(m.get("id")):int(m.get("secondary_stomp_parameter"))
+                           for m in root.findall("Category/Model") if m.get("secondary_stomp_parameter") is not None}
         self.metadata = {
             (int(m.get("id")), i): p.attrib
             for m in root.findall("Category/Model")
@@ -554,6 +638,12 @@ class Editor:
 
     def snapshot(self, preset=None):
         grid = read_grid(self.api, self.qc, self.metadata, preset)
+        for b in grid["blocks"]:
+            if b["model"] in self.secondary_params:
+                index=self.secondary_params[b["model"]]
+                b["secondaryFunction"]=next((p["name"] for p in b["params"] if p["index"]==index),None)
+                b["secondaryIndex"]=index
+            if b["model"] in self.versions:b["versions"]=self.versions[b["model"]]
         if self.grid and self.grid["identity"] != grid["identity"]:
             self.clear_edit_history()
         for b in grid['blocks']:
@@ -684,6 +774,59 @@ class Editor:
             raise ValueError("본체에서 현재 프리셋 저장을 확인하지 못했습니다.")
         result["savedName"] = name
         return result
+
+    def directory_edit(self, action, data):
+        q = self.qc
+        def valid_name(value):
+            if not isinstance(value,str) or not value.strip() or value.strip() in (".","..") or any(ord(c)<32 or c in '/\\' for c in value):
+                raise ValueError("Invalid name")
+            return value.strip()
+        if action == "setlist-create":
+            name = valid_name(data.get("name"))
+            if any(f["name"].casefold()==name.casefold() for f in self.directory_folders.values()):
+                raise ValueError("Setlist already exists")
+            key = q.create_setlist(name)
+            self.read_preset_folder(key)
+            return {"folder":key}
+        key = data.get("folder")
+        folder = self.directory_folders.get(key)
+        if not folder or not folder["local"] or not key.startswith("/media/p4/Presets/") or key == str(self.api.Setlist.FACTORY).rstrip("/"):
+            raise ValueError("Select a writable setlist")
+        target = self.read_preset_folder(key)
+        slot = integer(data,"slot",0,255)
+        if action == "preset-delete":
+            name = valid_name(data.get("name"))
+            if not any(e["slot"]==slot and e["name"]==name for e in target["entries"]):
+                raise ValueError("Preset slot changed")
+            if sum(e["name"] == name for e in target["entries"]) != 1:
+                raise ValueError("Multiple presets have this name in the setlist")
+            q.delete_preset(key,name)
+            remaining = q.wait_for_listing(key,until=lambda es: not any(e.index==slot and e.name for e in es),timeout=5)
+            if any(e.index==slot and e.name for e in remaining):
+                raise ValueError("Device did not confirm deletion")
+        else:
+            if slot not in target["emptySlots"]:
+                raise ValueError("Select an empty slot")
+            if action == "save-as":
+                state = self.snapshot()
+                if any(state[k]!=data.get(k) for k in ("identity","rev","scene")):
+                    raise ValueError("Preset changed")
+                name = valid_name(data.get("name"))
+                actual = q.save_current_preset(key,slot,name,instrument=integer(data,"instrument",0,5),confirm=True)
+            else:
+                src = data.get("source",{})
+                src_key = src.get("folder")
+                if src_key not in self.directory_folders or not self.directory_folders[src_key]["local"]:
+                    raise ValueError("Unknown source setlist")
+                row = next((e for e in self.read_preset_folder(src_key)["entries"] if e["slot"]==src.get("slot") and e["name"]==src.get("name")),None)
+                if row is None or q.preset_dirty():
+                    raise ValueError("Save current edits and verify the source before copying")
+                actual = q.copy_preset(src_key,row["slot"],key,slot,name=row["name"],instrument=row["instrument"])
+            if not actual:
+                raise ValueError("Device did not confirm the saved preset")
+        self.slots_valid_until = 0
+        self.clear_edit_history()
+        return self.read_preset_folder(key)
 
     def read_device_identity(self):
         if self.device_name or clock_seconds() < self.identity_retry_at:
@@ -822,6 +965,61 @@ class Editor:
         # All editor requests run on the same serial USB worker.
         if action != "live":
             self.live_poll = None
+        if action in ("save-as","setlist-create","preset-copy","preset-delete"):
+            return self.directory_edit(action,d)
+        if action == "gig-hold":
+            index = integer(d,"index",0,7)
+            phase,owner = d.get("phase"),d.get("owner")
+            if phase not in ("down","keep","up") or not isinstance(owner,str) or not 1 <= len(owner) <= 80:
+                raise ValueError("Invalid footswitch press")
+            if phase == "down" and (q.gig.state()["mode"] != d.get("mode") or str(q.read_current_preset().hash) != d.get("identity") or getattr(self,"audition",None)):
+                raise ValueError("Footswitch target changed")
+            q.gig.footswitch(q._t,index,owner,phase)
+            return {}
+        if action in ("gig-mode", "gig-config", "gig-cycle", "gig-press"):
+            from pyquadcortex.client import pa
+            state = q.gig.state()
+            if state["mode"] is None or not state["cycle"]:
+                q._t.request(pa.ModeMessage(action=pa.MessageAction.READ), timeout=1)
+                state = q.gig.state()
+            current, cycle = state["mode"], state["cycle"]
+            if action == "gig-mode":
+                return state
+            if action=="gig-config":
+                if cycle!=d.get("previous"):
+                    raise ValueError("Mode cycle changed")
+                slots=d.get("cycle")
+                if not isinstance(slots,list) or not all(type(n) is int and 0<=n<=8 for n in slots):
+                    raise ValueError("Invalid mode cycle")
+                q.set_mode_cycle(slots)
+                from time import sleep
+                q._t.request(pa.ModeMessage(action=pa.MessageAction.READ),timeout=1)
+                deadline = clock_seconds() + 1
+                while q.gig.state()["cycle"] != slots and clock_seconds() < deadline:
+                    sleep(.02)
+                if q.gig.state()["cycle"] != slots:
+                    raise ValueError("Mode configuration was not confirmed")
+                return q.gig.state()
+            if current != d.get("mode"):
+                raise ValueError("Footswitch mode changed")
+            if action == "gig-cycle":
+                if current not in cycle:
+                    raise ValueError("Unknown footswitch mode")
+                target = cycle[(cycle.index(current)+1) % len(cycle)]
+                q._t.request(pa.ModeMessage(action=pa.MessageAction.UPDATE, mode=target),timeout=1)
+                return q.gig.state()
+            index = integer(d, "index", 0, 7)
+            if str(q.read_current_preset().hash) != d.get("identity"):
+                raise ValueError("Preset changed")
+            for pressed in (True, False):
+                q._t.send(pa.GigViewButtonMessage(action=pa.MessageAction.UPDATE, button_index=index, pressed=pressed))
+            return self.snapshot()
+        if action == "gig-visible":
+            if type(d.get("shown")) is not bool:
+                raise ValueError("Invalid Gig View state")
+            from pyquadcortex.client import pa
+            q._t.request(pa.ShowGigViewMessage(action=pa.MessageAction.UPDATE,show=d["shown"]),timeout=1)
+            return {}
         if action in ("device-settings", "device-set"):
             from device_settings import device_settings
             return device_settings(q, action, d)
@@ -967,12 +1165,12 @@ class Editor:
             self.history_frames = self.read_history_frames()
         if action in (
             "scene-style", "scene-transfer", "expression", "expression-bypass", "stomp", "momentary",
-            "place","model-version","block-apply","block-reset","block-native-preset","mute-mode",
+            "place","model-version",
             "delete",
             "move",
             "assign",
             "edit",
-            "bypass", "bypass-assign", "ir-select",
+            "bypass", "bypass-assign", "mute-mode", "ir-select", "block-apply", "block-reset", "block-native-preset",
             "input",
             "output",
             "route-edit",
@@ -1166,6 +1364,8 @@ class Editor:
             # Its assignment is read back from the separate bypass table.
             q.set_param_scene_mode(row, col, block["bypassSceneIndex"], not block["bypassAssigned"])
         elif action == "bypass":
+            if block["model"] == 27000:
+                raise ValueError("Looper X has no block power switch")
             q.set_bypass(row, col, not block["bypass"][state["scene"]])
         elif action == "expression-bypass":
             pedal = integer(d, "pedal", 0, 2)
@@ -1176,11 +1376,26 @@ class Editor:
             q.set_expression_bypass(row,col,pedal,mode,d["invert"],delay,d["latch"])
         elif action == "stomp":
             switch = integer(d, "switch", -1, 7)
-            if switch == -1:
+            if d.get("secondary"):
+                if not block.get("secondaryFunction") or (switch>=0 and switch==block["stomp"]):
+                    raise ValueError("Choose a separate footswitch for the secondary function")
+                from pyquadcortex.client import pa
+                for operation in ([pa.MessageAction.DELETE] if switch==-1 else [pa.MessageAction.DELETE,pa.MessageAction.UPDATE]):
+                    msg=pa.GridMessage(action=operation)
+                    assignment=msg.preset.stomp_mode_assignments.add(row=row,column=col)
+                    assignment.MergeFromString(bytes((0x20,1)))
+                    if operation==pa.MessageAction.UPDATE:
+                        assignment.stomp_index=switch
+                    q._t.send(msg)
+            elif switch>=0 and switch==block.get("secondaryStomp"):
+                raise ValueError("Choose a separate bypass footswitch")
+            elif switch == -1:
                 q.clear_stomp_assignment(row, col)
             else:
                 q.set_stomp_assignment(row, col, switch)
         elif action == "momentary":
+            if block["model"]==27000 and d.get("value") is True:
+                raise ValueError("Looper X does not accept momentary block bypass")
             switch = block["stomp"]
             if switch is None or sum(b["stomp"] == switch for b in state["blocks"]) != 1 or type(d.get("value")) != bool:
                 raise ValueError("Footswitch mode unavailable")
@@ -1307,7 +1522,8 @@ def verify_edit(action, data, before, after):
         success = p["expression"] == data["pedal"] and all(
             abs(p[k] - data[k]) < .002 for k in ("expressionMin","expressionMax") if k in data)
     elif current and action == "stomp":
-        success = current["stomp"] == (None if data["switch"] == -1 else data["switch"])
+        key,other=("secondaryStomp","stomp") if data.get("secondary") else ("stomp","secondaryStomp")
+        success = current.get(key)==(None if data["switch"]==-1 else data["switch"]) and current.get(other)==previous.get(other)
     elif current and action == "momentary":
         success = current["momentary"] == data["value"]
     elif current and action in ("edit", "assign"):
@@ -1325,8 +1541,6 @@ def verify_edit(action, data, before, after):
                 success = value is not None and abs(value - data["value"]) < 0.002
     if not success:
         raise ValueError("편집 요청과 본체에서 다시 읽은 결과가 다릅니다.")
-
-
 def model_preset_message():
     """CorOS 4.1 message 71, absent from pyquadcortex 0.40's registry."""
     from pyquadcortex import registry

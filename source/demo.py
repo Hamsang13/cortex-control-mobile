@@ -145,6 +145,8 @@ class Demo:
             1: dict(deepcopy(self.grid), name="Demo · Drive", identity="demo-1"),
         }
         self.scene = 0
+        self.current_folder = "demo"
+        self.setlists = {"demo": ("My Presets", self.saved)}
         self.volume = .5
         self.knob_volume = self.volume
         self.tuner_mute = False
@@ -154,6 +156,27 @@ class Demo:
 
     def request(self, a, d):
         g = self.grid
+        if a in ("gig-mode", "gig-config", "gig-cycle"):
+            mode = getattr(self, "gig_mode", 1)
+            cycle=getattr(self,"cycle",[0,1,2])
+            if a=="gig-config":
+                cycle=self.cycle=d["cycle"]
+                mode=mode if mode in cycle else cycle[0]
+            self.gig_mode=cycle[(cycle.index(mode)+1)%len(cycle)] if a=="gig-cycle" else mode
+            return {"mode":self.gig_mode,"cycle":cycle}
+        if a == "gig-visible":
+            return {}
+        if a == "gig-hold":
+            if d["phase"] != "keep":
+                for block in g["blocks"]:
+                    if block.get("stomp") == d["index"] and (block.get("momentary") or d["phase"] == "down"):
+                        block["bypass"][self.scene] = not block["bypass"][self.scene]
+            return {}
+        if a == "gig-press":
+            for block in g["blocks"]:
+                if block.get("stomp") == d["index"]:
+                    block["bypass"][self.scene] = not block["bypass"][self.scene]
+            return dict(**g, rev=revision(g), scene=self.scene, dirty=self.dirty)
         if a in ("device-settings", "device-set"):
             from device_settings import demo_settings, validate_edit
             if not hasattr(self, "device_settings"):
@@ -207,7 +230,39 @@ class Demo:
                 outputs={19: "MULTIPLE", 1: "XLR_1_2"},
             )
         if a == "preset-directory":
-            return [dict(key="demo", name="My Presets", local=True, emptySlots=[i for i in range(256) if i not in self.saved], entries=[dict(slot=i,name=v["name"]) for i,v in self.saved.items()])]
+            return [dict(key=key,name=name,local=True,emptySlots=[i for i in range(256) if i not in slots],
+                         entries=[dict(slot=i,name=v["name"],folder=key,instrument=0) for i,v in slots.items()])
+                    for key,(name,slots) in self.setlists.items()]
+        if a == "setlist-create":
+            name=d["name"].strip()
+            if not name or any(name.casefold()==v[0].casefold() for v in self.setlists.values()):
+                raise ValueError("Invalid setlist name")
+            key="demo/"+name
+            self.setlists[key]=(name,{})
+            return {"folder":key}
+        if a in ("preset-copy","preset-delete","save-as"):
+            slots=self.setlists[d["folder"]][1]
+            slot=d["slot"]
+            if type(slot) is not int or not 0<=slot<256:
+                raise ValueError("Invalid slot")
+            if a=="preset-delete":
+                if slots.get(slot,{}).get("name")!=d["name"]:
+                    raise ValueError("Preset slot changed")
+                del slots[slot]
+            else:
+                if slot in slots:
+                    raise ValueError("Select an empty slot")
+                if a=="save-as":
+                    if revision(g)!=d["rev"] or self.scene!=d["scene"] or g["identity"]!=d["identity"]:
+                        raise ValueError("Preset changed")
+                    saved=dict(deepcopy(g),name=d["name"])
+                else:
+                    source=d["source"]
+                    saved=deepcopy(self.setlists[source["folder"]][1][source["slot"]])
+                    if saved["name"]!=source["name"] or self.dirty:
+                        raise ValueError("Preset changed")
+                slots[slot]=dict(saved,identity=f"{d['folder']}-{slot}")
+            return next(f for f in self.request("preset-directory",{}) if f["key"]==d["folder"])
         if a == "presets":
             return [dict(slot=i, name=v["name"]) for i, v in self.saved.items()]
         if a == "scene":
@@ -247,10 +302,13 @@ class Demo:
                 self.undo.clear()
                 self.redo.clear()
                 slot = d["slot"]
-                if type(slot) is not int or not 0 <= slot < 256 or (slot not in self.saved) != (d.get("empty") is True):
+                dest = d.get("folder") or "demo"
+                saved = self.setlists[dest][1]
+                if type(slot) is not int or not 0 <= slot < 256 or (slot not in saved) != (d.get("empty") is True):
                     raise ValueError("Preset slot changed")
+                self.current_folder, self.saved = dest, saved
                 self.current_slot = slot
-                self.grid = deepcopy(self.saved[slot] if slot in self.saved else dict(self.blank,identity=f"demo-{slot}"))
+                self.grid = deepcopy(saved[slot] if slot in saved else dict(self.blank,identity=f"demo-{slot}"))
                 self.scene = 0
                 self.dirty = False
             elif a == "save":
@@ -260,12 +318,14 @@ class Demo:
                 self.saved[slot] = deepcopy(g)
                 self.dirty = False
             else:
-                self.undo.append((deepcopy(g), self.dirty))
-                self.redo.clear()
                 row, col = d["row"], d.get("col")
                 b = next(
                     (x for x in g["blocks"] if (x["row"], x["col"]) == (row, col)), None
                 )
+                if a == "bypass" and b and b["model"] == 27000:
+                    raise ValueError("Looper X has no block power switch")
+                self.undo.append((deepcopy(g), self.dirty))
+                self.redo.clear()
                 if a in ("input", "output"):
                     g["lanes"][row][a] = d["value"]
                 elif a in ("route-edit", "route-assign"):

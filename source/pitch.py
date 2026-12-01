@@ -1,6 +1,6 @@
 """Read the Quad Cortex tuner meter over the existing HID connection."""
 import math
-from threading import Lock, Timer
+from threading import Condition, Lock, Timer
 from time import monotonic
 
 
@@ -26,6 +26,8 @@ class LiveMeterFrames:
         from pyquadcortex.client import pa
         self.transport = client._t
         self.lock = Lock()
+        self.changed = Condition(self.lock)
+        self.frame_id = 0
         self.last_subscription = monotonic()
         self.looper = pa.LooperStatus()
         self.looper_target = None
@@ -33,6 +35,7 @@ class LiveMeterFrames:
         self.block_subscriptions = {}
         self.gates = {}
         self.io = {}
+        self.last_clip = {}
         self.tuning = {}
         self.packet_counts = {"io":0, "pitch":0}
         self.plugged = {}
@@ -53,6 +56,9 @@ class LiveMeterFrames:
                 if msg.HasField("status"):
                     self.looper.CopyFrom(msg.status)
                 return
+            if isinstance(msg, (pa.IOMeterMessage, pa.IOSettingsMessage, pa.GlobalEQMessage, pa.GridMessage)):
+                self.frame_id += 1
+                self.changed.notify_all()
             if isinstance(msg, pa.TunerMessage):
                 if msg.HasField("meter"):
                     self.packet_counts["pitch"] += 1
@@ -89,6 +95,8 @@ class LiveMeterFrames:
                 for field, value in msg.ListFields():
                     if field.name not in ("action", "request_id"):
                         self.io[field.name] = (stamp, value)
+                        if field.name in ("input_1","input_2","xlr_1","xlr_2","out_3","out_4") and value >= 1:
+                            self.last_clip[field.name] = stamp
             else:
                 for chain in msg.preset.chains:
                     for model in chain.models:
@@ -116,17 +124,27 @@ class LiveMeterFrames:
             self.last_subscription = now
             return True
 
-    def snapshot(self, include_settings=False, known_revision=None):
-        cutoff = monotonic() - .5
-        with self.lock:
-            state = {"plugged": dict(self.plugged), "expression": dict(self.expression), **{name: {k:v for k,(stamp,v) in source.items() if name == "io" or stamp >= cutoff}
+    def snapshot(self, include_settings=False, known_revision=None, after_frame=None):
+        with self.changed:
+            if type(after_frame) is int and self.frame_id == after_frame:
+                self.changed.wait_for(lambda: self.frame_id != after_frame, timeout=.08)
+            cutoff = monotonic() - .5
+            state = {"frameId": self.frame_id, "plugged": dict(self.plugged), "expression": dict(self.expression), **{name: {k:v for k,(stamp,v) in source.items() if stamp >= cutoff}
                     for name, source in (("gates", self.gates), ("io", self.io))}}
 
+            state["clip"] = {k: True for k,t in self.last_clip.items() if t >= cutoff}
             if include_settings:
                 state["settingsRevision"] = self.settings_revision
                 if known_revision != self.settings_revision:
                     state["settings"] = dict(self.settings)
             return state
+
+    def latest_pitch(self):
+        with self.lock:
+            sample = self.tuning.get("meter")
+        if sample and sample[0]>=monotonic()-.65 and math.isfinite(sample[1]) and sample[1]>0:
+            return sample[1]
+        return None
 
     def lcd_sample(self):
         cutoff = monotonic() - .5

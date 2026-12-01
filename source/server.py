@@ -82,7 +82,10 @@ def disconnect():
                 finally:
                     meter.close()
         finally:
-            client.close()
+            try:
+                client.gig.release_all(client._t)
+            finally:
+                client.close()
 
 
 usb_presence_at = float("-inf")
@@ -267,6 +270,35 @@ def block_tool(action, data):
     return editor.request("block-apply",{**data,"record":record})
 
 
+def audition_request(action,data):
+    current=editor.request("live",{})
+    pending=getattr(editor,"audition",None)
+    stamp={k:current[k] for k in ("rev","scene","identity")}
+    if any(data.get(k)!=v for k,v in stamp.items()):
+        raise ValueError("Preset changed during audition")
+    if pending and pending["stamp"]!=stamp:
+        editor.audition=None
+        raise ValueError("The hardware changed during audition")
+    if action=="audition-accept":
+        editor.audition=None
+        return current
+    if pending:
+        current=editor.request("undo",stamp)
+        editor.audition=None
+        if current["rev"]!=pending["originalRev"]:
+            raise ValueError("Original grid could not be confirmed")
+    if action=="audition-cancel":
+        return current
+    row,col=data.get("row"),data.get("col")
+    old=next((b for b in current["blocks"] if (b["row"],b["col"])==(row,col)),None)
+    if not old:raise ValueError("Select a block to replace")
+    placed=editor.request("place",{**data,**{k:current[k] for k in stamp}})
+    if placed["rev"]!=current["rev"]:
+        editor.audition=dict(row=row,col=col,original=old["name"],originalRev=current["rev"],
+                             stamp={k:placed[k] for k in stamp})
+    return placed
+
+
 def device_request(action, data):
     global connection, editor, browse_only, tuner_meter, live_meters, warm_snapshot, preview_stamp
     if "usbSession" in data and data["usbSession"] != usb_session:
@@ -403,7 +435,16 @@ def device_request(action, data):
                             connection.update_settings(looper_stomp_assignments=order)
                             if list(connection.settings().looper_stomp_assignments) != order:
                                 raise ValueError("Quad Cortex did not confirm the assignment")
-                    return {"order":order,"canReset":order!=LOOPER_DEFAULT}
+                    ready = DEMO or bool(settings.midi_over_usb and 1 <= settings.midi_channel <= 16)
+                    midi_error = ""
+                    if ready and not DEMO:
+                        from utilities import looper_midi_output
+                        try:
+                            looper_midi_output()
+                        except (ValueError,OSError) as exc:
+                            midi_error = str(exc)
+                    return {"order":order,"canReset":order!=LOOPER_DEFAULT,
+                            "midiReady":ready, "midiError":midi_error}
                 if action == "looper-action":
                     control = data.get("control")
                     release = data.get("release") is True
@@ -493,17 +534,31 @@ def device_request(action, data):
                         raise ValueError(str(exc)) from exc
                     return {}
                 return {**flags, "progress": progress, "label": {1:"Ready",2:"Playing",4:"Recording",5:"Armed",6:"Overdubbing",9:"Duplicating",10:"Punching In"}.get(state,"—")}
-            if action in ("block-preset-match","block-presets","block-store","block-copy","block-paste","block-load","block-rename","block-delete","block-default") or (DEMO and action=="block-reset"):
-                result = block_tool(action,data)
+            pending=getattr(editor,"audition",None)
+            if pending and action in ("save-as","preset-delete","preset-copy","gig-press","place","model-version","move","delete","recall","scene","save","undo","redo","edit","assign","bypass","bypass-assign","expression","expression-bypass","stomp","momentary","ir-select","mute-mode","route-edit","route-assign","lane-mute","split","input","output","scene-style","scene-transfer","block-paste","block-load","block-reset","block-default","block-rename","block-delete"):
+                raise ValueError("Accept or cancel the audition first")
+            if action in ("block-apply","block-native-preset"):
+                raise ValueError("Select a saved or copied block")
+            if action in ("audition-start","audition-accept","audition-cancel"):
+                result=audition_request(action,data)
+            elif action in ("block-preset-match","block-presets","block-store","block-copy","block-paste","block-load","block-rename","block-delete","block-default") or (DEMO and action=="block-reset"):
+                result=block_tool(action,data)
             else:
                 result = editor.request(action, data)
             if isinstance(result, dict) and (action == "live" or "blocks" in result):
+                pending=getattr(editor,"audition",None)
+                rev=result.get("rev",data.get("known"))
+                if pending and (pending["stamp"]["rev"]!=rev or result.get("scene")!=pending["stamp"]["scene"]):
+                    pending=editor.audition=None
+                result["audition"]={k:pending[k] for k in ("row","col","original")} if pending else None
                 result["usbSession"] = usb_session
+                if not DEMO:
+                    result["gigState"]=connection.gig.state()
             if action == "live" and not DEMO and not hasattr(editor, "boot_read"):
                 start_directory_read(editor, initial=True)
                 start_directory_read(editor)
         except TimeoutError as exc:
-            if action in ("looper-state","looper-action","looper-layout","looper-swap","device-settings","device-set","io-settings","io-set","cpu", "tuner", "global-tempo", "set-tempo", "master-volume", "master-state", "toolbar", "undo", "redo"):
+            if action in ("looper-state","looper-action","looper-layout","looper-swap","looper-reset","device-settings","device-set","io-settings","io-set","cpu", "tuner", "global-tempo", "set-tempo", "master-volume", "master-state", "toolbar", "undo", "redo"):
                 raise ValueError("본체에서 유틸리티 응답이 지연되었습니다.") from exc
             raise
         if not DEMO and isinstance(result, dict) and "rev" in result and "blocks" in result:
@@ -852,7 +907,7 @@ def operate(action, data):
         frames = live_meters
         if frames and frames.needs_subscription():
             USB.submit(renew_meters, frames)
-        return frames.snapshot(data.get("settings") is True, data.get("settingsRevision")) if frames else {}
+        return frames.snapshot(data.get("settings") is True, data.get("settingsRevision"), data.get("afterFrame")) if frames else {}
     if action in ("pitch", "tuner-stop", "tuner-input", "tuner-mute"):
         meter = tuner_meter
         if DEMO and action == "tuner-mute":
@@ -865,7 +920,10 @@ def operate(action, data):
         if not isinstance(owner, str) or not 1 <= len(owner) <= 80:
             raise ValueError("Invalid tuner session")
         if action == "pitch":
-            return meter.read(owner, data.get("mode"))
+            frames=live_meters
+            if frames and meter.lease(owner,data.get("mode")):
+                return {"hz":frames.latest_pitch()}
+            return {"hz":None}
         if action == "tuner-input":
             return meter.set_control(owner, "input_port_id", data.get("input"))
         if action == "tuner-mute":

@@ -26,7 +26,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from
 import { createRoot } from "react-dom/client";
 
 const letters = "ABCDEFGH",
-  slotName = (i) => Math.floor(i / 8) + 1 + letters[i % 8];
+  slotName = (i,size=8) => Math.floor(i / size) + 1 + letters[i % size];
 const styles = [
   [/comp/i, "∿", "#46ef65"],
   [/amp/i, "▭", "#d9433f"],
@@ -178,13 +178,15 @@ function SignalMeters({ active, ioOpen, visible }) {
   const frame = useMeterFrame();
   useEffect(() => {
     let current = true, timer;
-    let settings, settingsRevision;
+    let settings, settingsRevision, frameId;
     async function refresh() {
       const start = performance.now();
       let values = {}, failed = false;
       try {
         if (!document.hidden) {
-          values = await api("meters", ioOpen ? {settings:true,settingsRevision} : {});
+          values = await api("meters", {afterFrame:bluetoothMode ? undefined : frameId,
+            ...(ioOpen ? {settings:true,settingsRevision} : {})});
+          frameId = values.frameId;
           if (ioOpen) {
             settingsRevision = values.settingsRevision;
             settings = settingsRevision == null ? undefined : values.settings ?? settings;
@@ -198,7 +200,7 @@ function SignalMeters({ active, ioOpen, visible }) {
       if (!current) return;
       publish(values);
       const delay = document.hidden || failed ? 500 : bluetoothMode ? 100 :
-        Math.max(8, 50 - (performance.now() - start));
+        Math.max(4, (frameId == null ? 50 : 25) - (performance.now() - start));
       timer = setTimeout(refresh, delay);
     }
     if (active) refresh();
@@ -219,8 +221,9 @@ function SignalMeters({ active, ioOpen, visible }) {
       {channels.map((channel,i) => {
         if (type === "IN" && frame.plugged?.[channel] !== true) return null;
         const reading=hidReading(frame.io,channel);
-        const label=type+" "+(i+1)+(reading?.clip?" CLIP":"");
-        return <span className="signal-channel" key={channel} role="img" aria-label={label} title={label} data-clip={reading?.clip}>
+        const clipping=reading?.clip || frame.clip?.[channel];
+        const label=type+" "+(i+1)+(clipping?" CLIP":"");
+        return <span className="signal-channel" key={channel} role="img" aria-label={label} title={label} data-clip={clipping}>
           <MeterTrack reading={reading}/>
         </span>;
       })}</div>
@@ -242,19 +245,93 @@ function InstrumentTag({value}) {
     <title>{tag[0]}</title><path d={tag[1]}/>
   </svg>;
 }
-function DirectoryFrame({close,children}) {
+function DirectoryFrame({close,children,onKeyDown}) {
   const ref=useRef(null);
   useLayoutEffect(()=>{
     const node=ref.current;
     node.showModal();
     return ()=>node.close();
   },[]);
-  return <dialog ref={ref} className="preset-directory-view tablet-directory" aria-label="Directory"
+  return <dialog ref={ref} className="preset-directory-view tablet-directory" aria-label="Directory" onKeyDown={onKeyDown}
     onCancel={e=>{e.preventDefault();close()}} onClick={e=>{
       if(e.target!==ref.current || !ref.current.matches(":modal"))return;
       const r=ref.current.getBoundingClientRect();
       if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close();
     }}>{children}</dialog>;
+}
+function useDialogViewport(dialog,editing){
+  useLayoutEffect(()=>{
+    if(!editing || !window.visualViewport)return;
+    const viewport=window.visualViewport, node=dialog.current;
+    function position(){
+      node.style.left=(viewport.offsetLeft+viewport.width/2)+"px";
+      node.style.top=(viewport.offsetTop+viewport.height/2)+"px";
+      node.style.maxHeight=Math.max(0,viewport.height-16)+"px";
+      node.style.maxWidth=Math.max(0,viewport.width-24)+"px";
+    }
+    position();
+    viewport.addEventListener("resize",position);
+    viewport.addEventListener("scroll",position);
+    return ()=>{
+      viewport.removeEventListener("resize",position);
+      viewport.removeEventListener("scroll",position);
+    };
+  },[dialog,editing]);
+}
+function PresetNameEditor({name,disabled,onDone}) {
+  const dialog=useRef(null), field=useRef(null);
+  const [editing,setEditing]=useState(false);
+  useDialogViewport(dialog,editing);
+  function open(){
+    field.current.value=name;
+    dialog.current.showModal();
+    field.current.focus({preventScroll:true});
+    field.current.select();
+    setEditing(true);
+  }
+  function apply(e){
+    e.preventDefault();
+    const value=field.current.value.trim();
+    if(!value){field.current.focus();return;}
+    onDone(value);
+    dialog.current.close();
+  }
+  return <><button className="preset-name-trigger" type="button" aria-haspopup="dialog" disabled={disabled} onClick={open}>
+    <small>Preset name</small> {name || "Edit name"}</button>
+    <dialog className="preset-name-editor" ref={dialog} aria-labelledby="preset-name-title"
+      onClose={()=>setEditing(false)} onCancel={e=>{e.preventDefault();e.stopPropagation();dialog.current.close();}}
+      onKeyDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}>
+      <form onSubmit={apply}>
+        <header><label id="preset-name-title" htmlFor="preset-name-input">Preset name</label>
+          <button type="button" aria-label="Cancel name edit" onClick={()=>dialog.current.close()}>×</button></header>
+        <input id="preset-name-input" ref={field} required enterKeyHint="done" autoComplete="off"
+          onKeyDown={e=>{if(e.key==="Enter" && (e.nativeEvent.isComposing || e.nativeEvent.keyCode===229))e.preventDefault();}}/>
+        <button type="submit">Done</button>
+      </form>
+    </dialog></>;
+}
+function ActionDialog({request,close,accept}){
+  const dialog=useRef(null);
+  const [value,setValue]=useState("");
+  useLayoutEffect(()=>{
+    const node=dialog.current;
+    node.showModal();
+    node.querySelector(request.input?"input":"button").focus({preventScroll:true});
+    return ()=>node.close();
+  },[request]);
+  useDialogViewport(dialog,true);
+  return <dialog className="preset-name-editor action-dialog" ref={dialog} aria-labelledby="action-title"
+    aria-describedby={request.message?"action-message":undefined}
+    onCancel={e=>{e.preventDefault();close();}} onKeyDown={e=>e.stopPropagation()}>
+    <form onSubmit={e=>{e.preventDefault();if(!request.input || value.trim())accept(value.trim());}}>
+      <header><strong id="action-title">{request.title}</strong><button type="button" aria-label="Close" onClick={close}>×</button></header>
+      {request.message && <p id="action-message">{request.message}</p>}
+      {request.input && <label>{request.input}<input value={value} onChange={e=>setValue(e.target.value)} enterKeyHint="done"
+        onKeyDown={e=>{if(e.key==="Enter" && (e.nativeEvent.isComposing || e.nativeEvent.keyCode===229))e.preventDefault();}}/></label>}
+      <div className="actions"><button type="button" onClick={close}>Cancel</button>
+        <button type="submit" disabled={Boolean(request.input) && !value.trim()}>{request.action}</button></div>
+    </form>
+  </dialog>;
 }
 function RefreshPrompt({preset, choose}) {
   const dialog = useRef(null);
@@ -266,10 +343,10 @@ function RefreshPrompt({preset, choose}) {
   return <dialog className="refresh-prompt" ref={dialog} aria-labelledby="refresh-title"
     onCancel={e=>{e.preventDefault();choose("cancel")}}>
     <h2 id="refresh-title">플러그인 목록 갱신</h2>
-    <p>‘{preset.name}’에 저장하지 않은 변경사항이 있습니다. 빈 프리셋에서 검사합니다. 현재 편집을 저장할까요?</p>
+    <p>검사 중에는 빈 프리셋으로 이동해 연주 소리가 바뀝니다. {preset.dirty && "현재 프리셋에 저장하지 않은 변경사항이 있습니다."}</p>
     <div className="actions">
-      <button onClick={()=>choose("save")}>저장 후 갱신</button>
-      <button onClick={()=>choose("skip")}>편집 버리고 갱신</button>
+      {preset.dirty ? <><button onClick={()=>choose("save")}>저장 후 갱신</button>
+      <button onClick={()=>choose("skip")}>편집 버리고 갱신</button></> : <button onClick={()=>choose("refresh")}>검사 시작</button>}
       <button autoFocus onClick={()=>choose("cancel")}>취소</button>
     </div>
   </dialog>;
@@ -312,7 +389,7 @@ function BlockPower({block,scene,disabled,action}) {
     onKeyDown={e=>{suppress.current=false;if(e.shiftKey && e.key==="Enter"){e.preventDefault();if(!e.repeat)action("bypass-assign")}}}
     onClick={()=>{if(!suppress.current)action("bypass");suppress.current=false}}>
     {block.bypassAssigned && <SceneMark scene={scene}/>}
-    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2v10M6.2 5.5a9 9 0 1 0 11.6 0"/></svg>
+    {block.muteBypass?<b aria-label="Mute">M</b>:<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 2v10M6.2 5.5a9 9 0 1 0 11.6 0"/></svg>}
   </button>;
 }
 function displayNumber(p,v){
@@ -356,6 +433,7 @@ function Knob({ p, scene, commit, assign, disabled, readOnly, pedalValue }) {
     if (readOnly || !e.isPrimary || e.button!==0 || current == null || gesture.current) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const g = {
+      sensitivity: e.ctrlKey || e.altKey ? 2400 : 240,
       y: e.clientY,
       dragThreshold: e.pointerType === "touch" ? 9 : 4,
       base: current,
@@ -376,7 +454,7 @@ function Knob({ p, scene, commit, assign, disabled, readOnly, pedalValue }) {
     if (Math.abs(delta) < g.dragThreshold && !g.moved) return;
     clearTimeout(g.timer);
     g.moved = true;
-    g.value = Math.max(0, Math.min(1, g.base + delta / 240));
+    g.value = Math.max(0, Math.min(1, g.base + delta / g.sensitivity));
     if (positions > 1)
       g.value = Math.round(g.value * (positions - 1)) / (positions - 1);
     setPreview(g.value);
@@ -396,6 +474,20 @@ function Knob({ p, scene, commit, assign, disabled, readOnly, pedalValue }) {
     }
     if (!gesture.current) setPreview(null);
   }
+  const knob=useRef(null), wheel=useRef(null);
+  wheel.current=e=>{
+    if(readOnly || disabled || current==null || gesture.current || !e.deltaY || e.ctrlKey)return;
+    e.preventDefault();
+    const step=positions>1 ? 1/(positions-1) : e.altKey ? .001 : .01;
+    const n=Math.max(0,Math.min(1,value-Math.sign(e.deltaY)*step));
+    commit(positions>1 ? Math.round(n*(positions-1))/(positions-1) : n);
+  };
+  useEffect(()=>{
+    const node=knob.current;
+    const adjust=e=>wheel.current(e);
+    node.addEventListener("wheel",adjust,{passive:false});
+    return ()=>node.removeEventListener("wheel",adjust);
+  },[]);
   const real = displayNumber(p,value);
   const scaleSteps=p.type==="rotarySwitch" && !p.expression ? p.options?.length || p.steps || 0 : 0;
   const endpoint=p.endpoints?.[value===0?0:value===1?2:value===.5?1:-1];
@@ -407,6 +499,7 @@ function Knob({ p, scene, commit, assign, disabled, readOnly, pedalValue }) {
       : real.toFixed(p.integer ? 0 : 1) + " " + (p.normalized && !p.curve && !p.points ? "%" : p.unit)));
   return (
     <button
+      ref={knob} onDoubleClick={()=>{if(!readOnly && !disabled && Number.isFinite(p.defaultNormalized))commit(p.defaultNormalized);}}
       className={"param"+(scaleSteps>1?" stepped-rotary":"")+(p.type==="fader"?" model-fader":"")+(p.crusher && p.index===4?" bit-depth":"")}
       style={{"--sweep":value*270+"deg","--fill":value*100+"%"}}
       disabled={disabled || readOnly}
@@ -553,22 +646,14 @@ function categoryRank(category) {
   return index < 0 ? nativeOrder.length : index;
 }
 
-function EffectGroups({rows, render, listKey, depth=0}) {
-  if (depth===2) return <PagedRows rows={rows} render={render} listKey={listKey}/>;
-  const groups=new Map();
-  for (const model of rows) {
-    const instrument=model.category.match(/\b(guitar|bass)\b/i)?.[1]?.toUpperCase();
-    const suffix=(model.name.match(/\((M|ST|S\/C)\)$/i) || model.category.match(/\((M|ST)\)$/i))?.[1]?.toUpperCase();
-    const label=(depth===0 ? instrument : {M:"MONO",ST:"STEREO","S/C":"SIDECHAIN"}[suffix]) || "";
-    if (!groups.has(label)) groups.set(label,[]);
-    groups.get(label).push(model);
-  }
-  const order=depth===0?["GUITAR","BASS",""]:["MONO","STEREO","SIDECHAIN",""];
-  return order.filter(label=>groups.has(label)).map(label=>{
-    const branch=<EffectGroups rows={groups.get(label)} render={render} depth={depth+1} listKey={listKey+"|"+label}/>;
-    return label?<details open className="effect-group" key={label}><summary>{label}</summary>{branch}</details>:
-      <React.Fragment key="unclassified">{branch}</React.Fragment>;
-  });
+function hasInstrumentSelector(category) {
+  return ["Amp", "Cab", "Overdrive"].includes(family(category));
+}
+function libraryInstrument(category) {
+  return /\bbass\b/i.test(category) ? "BASS" : "GUITAR";
+}
+function stereoCab(category) {
+  return /\(ST\)$/i.test(category);
 }
 
 function PagedRows({ rows, render, listKey }) {
@@ -879,20 +964,43 @@ function ParameterPage({compact, multiple, turn, children, muted}) {
     {children}</div>;
 }
 
+function LooperIcon({control,playing,redo}) {
+  const paths={
+    oneShot:<><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6" stroke="#191919" strokeWidth="1.8"/></>,
+    duplicate:<path d="M6 17a6 6 0 0 1 0-12h10a6 6 0 0 1 0 12h-3m2-3-4 3 4 3" fill="none" stroke="currentColor" strokeWidth="2"/>,
+    halfSpeed:<path d="M1 6h8M1 10h5m-4 9 7-6 4 2-3 5m-3-8 5-6 4 5 4-1" fill="none" stroke="currentColor" strokeWidth="2.4"/>,
+    punch:<><path d="M6 16V9a6 6 0 0 1 12 0v6l-2 4H9l-5-6 1-2 3 2z"/><path d="M8 21h9" stroke="currentColor" strokeWidth="2"/></>,
+    record:<circle cx="12" cy="12" r="10"/>,
+    play:playing?<rect x="4" y="4" width="16" height="16"/>:<path d="M6 2v20l16-10z"/>,
+    reverse:<path d="M15 4 4 12l11 8zm2 0h4v16h-4z"/>,
+    undoRedo:<path transform={redo?"translate(24 0) scale(-1 1)":undefined} d="M7 6h4V2L3 8l8 5V9H9a7 7 0 1 1-5 8l-2 1A10 10 0 1 0 12 6z"/>
+  };
+  return <><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">{paths[control]}</svg>
+    {control==="oneShot"?"1":control==="halfSpeed"?"1/2":null}</>;
+}
+
 function LooperPanel({identity,usbSession,block,online,locked=false,showControls=true}) {
   const [actionError,setActionError]=useState("");
   const [state,set]=useState(null), [error,report]=useState("");
-  const sending=useRef(false), sequence=useRef(0);
+  const sending=useRef(false), sequence=useRef(0), wakeStatus=useRef(null);
   const target={identity,usbSession,row:block.row,col:block.col};
   const controls=[["record","Record / Overdub"],["play","Play / Stop"],["undoRedo",state?.redoAvailable?"Redo":"Undo / Redo"],
     ["oneShot","One Shot"],["duplicate","Duplicate"],["halfSpeed","Half Speed"],["punch","Punch In / Out"],["reverse","Reverse"]];
+  const [midiReady,setMidiReady]=useState(null), [midiError,setMidiError]=useState(""), [portCheck,setPortCheck]=useState(0);
   const [order,setOrder]=useState(null), [swap,setSwap]=useState(null);
   useEffect(()=>{
     let alive=true;
-    setOrder(null);setSwap(null);
-    if(online)api("looper-layout",target).then(r=>{if(alive)setOrder(r.order);}).catch(e=>{if(alive)setActionError(e.message);});
+    setOrder(null);setSwap(null);setMidiReady(null);setMidiError("");
+    if(online)api("looper-layout",target).then(r=>{if(alive){setOrder(r.order);setMidiReady(r.midiReady);setMidiError(r.midiError || "");setActionError("");}}).catch(e=>{if(alive)setActionError(e.message);});
     return ()=>{alive=false;};
-  },[identity,usbSession,block.row,block.col,online]);
+  },[identity,usbSession,block.row,block.col,online,portCheck]);
+  async function enableLooperMidi(){
+    try{
+      const settings=await api("device-settings",{usbSession});
+      if(!settings.midi_over_usb)await api("device-set",{usbSession,key:"midi_over_usb",previous:false,value:true});
+      setPortCheck(n=>n+1);
+    }catch(e){setActionError(e.message);}
+  }
   async function assign(slot){
     if(swap==null){setSwap(slot);return;}
     setSwap(null);
@@ -901,8 +1009,12 @@ function LooperPanel({identity,usbSession,block,online,locked=false,showControls
     catch(e){setActionError(e.message);}
   }
   useEffect(()=>{
-    let alive=true,timer;
+    let alive=true,timer,inFlight=false,requested=false;
     async function poll(){
+      if(!alive)return;
+      clearTimeout(timer);
+      if(inFlight){requested=true;return;}
+      inFlight=true;
       const version=sequence.current;
       try {
         if(!sending.current){
@@ -910,10 +1022,14 @@ function LooperPanel({identity,usbSession,block,online,locked=false,showControls
           if(alive && version===sequence.current){set(next);report("");}
         }
       } catch(e){if(alive && version===sequence.current){set(null);report(e.message);}}
-      if(alive)timer=setTimeout(poll,500);
+      finally {
+        inFlight=false;
+        if(alive)timer=setTimeout(poll,requested?0:150);
+        requested=false;
+      }
     }
-    if(online)poll();
-    return ()=>{alive=false;sequence.current++;clearTimeout(timer);};
+    if(online){wakeStatus.current=poll;poll();}
+    return ()=>{alive=false;wakeStatus.current=null;sequence.current++;clearTimeout(timer);};
   },[identity,usbSession,block.row,block.col,online]);
   const held=useRef(null);
   const writes=useRef(Promise.resolve());
@@ -925,7 +1041,7 @@ function LooperPanel({identity,usbSession,block,online,locked=false,showControls
       setActionError("");
       try {await api("looper-action",{...target,control,release});}
       catch(e){setActionError(e.message);}
-      finally{sending.current=false;}
+      finally{sending.current=false;wakeStatus.current?.();}
     };
     writes.current=writes.current.then(send);
   }
@@ -957,16 +1073,26 @@ function LooperPanel({identity,usbSession,block,online,locked=false,showControls
     window.addEventListener("keydown",shortcut);window.addEventListener("keyup",keyUp);window.addEventListener("blur",cancel);
     return ()=>{window.removeEventListener("keydown",shortcut);window.removeEventListener("keyup",keyUp);window.removeEventListener("blur",cancel);cancel();};
   },[online,showControls,order,identity,usbSession,block.row,block.col]);
-  const clock=n=>n==null?"—":Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0");
+  const clock=n=>n==null?"—":Math.floor(Math.round(n)/60)+":"+String(Math.round(n)%60).padStart(2,"0");
   if(!showControls)return null;
-  return <section className="panel" aria-label="Looper transport"><div className="panelhead">
-    <span className="grow">{actionError || error || state?.label || "—"}　{clock(state?.loopSeconds)}　/　{clock(state?.availableSeconds)}</span>
-  </div><div className="looper-controls">
+  const playing=["Playing","Recording","Overdubbing","Punching In"].includes(state?.label);
+  return <section className="loop-transport" aria-label="Looper transport">
+    <div className="loop-status"><span>{state?.label || "—"}<br/>{clock(state?.loopSeconds)}</span>
+      <div className="loop-position" role="progressbar" aria-label="Loop position" aria-valuemin={0} aria-valuemax={100}
+        aria-valuenow={state?.progress==null?undefined:Math.round(state.progress*100)}>
+        <i style={{width:(state?.progress || 0)*100+"%"}}/></div>
+      <span>Available<br/>{clock(state?.availableSeconds)}</span></div>
+    {midiReady===false && <div role="status">Check MIDI over USB and the MIDI channel in Device Settings.
+      {!locked && <button onClick={enableLooperMidi}>Enable MIDI over USB</button>}</div>}
+    {(midiError || actionError) && <button onClick={()=>setPortCheck(n=>n+1)}>Check MIDI output again</button>}
+    {midiError && <div role="status">{midiError}</div>}
+    {(actionError || error) && <div role="alert">{actionError || error}</div>}
+    <div className="looper-controls">
     {(order || [3,4,5,6,0,1,7,2]).map((id,i)=>{const [control,label]=controls[id], pedal=control==="punch" || control==="record";
       return <div className="loop-switch" key={control}>
         {!locked && order && <button className="loop-swap" title={"Swap footswitch "+letters[i]} aria-pressed={swap===i}
           onClick={()=>assign(i)}>&#8644;</button>}
-        <button title={letters[i]+" · "+label}
+        <button className={"loop-action loop-"+control} aria-label={letters[i]+" · "+label} title={label+" (Alt+"+((i+4)%8+1)+")"}
         disabled={!online || (control==="undoRedo" && state?.undoCount===0 && state?.redoAvailable===false)}
         aria-pressed={state?.[control]}
         onPointerDown={e=>{if(pedal && e.button===0){e.currentTarget.setPointerCapture(e.pointerId);press(control);}}}
@@ -975,12 +1101,39 @@ function LooperPanel({identity,usbSession,block,online,locked=false,showControls
         onKeyUp={e=>{if(pedal && ["Enter"," "].includes(e.key)){e.preventDefault();release(control);}}}
         onBlur={()=>release(control)}
         onClick={e=>{if(!pedal)command(control);else if(e.detail===0 && !held.current){press(control);release(control);}}}>
-        <small>{letters[i]}</small>{label}</button></div>})}
-  </div>{state?.progress!=null && <progress aria-label="Loop position" max={1} value={state.progress} style={{width:"100%"}}/>}</section>;
+        <small className="loop-letter">{letters[i]}</small><small className="loop-shortcut">Alt+{(i+4)%8+1}</small>
+        <LooperIcon control={control} playing={playing} redo={state?.redoAvailable}/></button></div>})}
+  </div></section>;
 }
-function GigScenes({state:s,current,enabled,locked,select,run}) {
+const gigRows = [
+  ["PRESET","PRESET"], ["SCENE","SCENE"], ["STOMP","STOMP"],
+  ["PRESET","SCENE"], ["PRESET","STOMP"], ["SCENE","PRESET"],
+  ["SCENE","STOMP"], ["STOMP","PRESET"], ["STOMP","SCENE"],
+];
+function GigScenes({state:s,current,enabled,locked,select,run,mode,currentEntry,folders,recall,onError}) {
   const [edit,setEdit]=useState(null), [copy,setCopy]=useState(null), [over,setOver]=useState(null);
   const drag=useRef(null), skipClick=useRef(false), root=useRef(null);
+  const held=useRef(null);
+  function releaseHold(){
+    const press=held.current;
+    if(!press)return;
+    held.current=null;
+    clearInterval(press.timer);
+    press.started.then(()=>api("gig-hold",{...press.target,phase:"up"})).catch(e=>onError(e.message));
+  }
+  function startHold(index){
+    if(held.current)return;
+    const target={index,mode,identity:s.identity,usbSession:s.usbSession,owner:Date.now().toString(36)+Math.random().toString(36)};
+    const press={target,started:api("gig-hold",{...target,phase:"down"})};
+    held.current=press;
+    press.started.then(()=>{
+      if(held.current===press)press.timer=setInterval(()=>api("gig-hold",{...target,phase:"keep"}).catch(()=>releaseHold()),900);
+    }).catch(e=>{if(held.current===press)held.current=null;onError(e.message);});
+  }
+  useEffect(()=>{
+    window.addEventListener("blur",releaseHold);
+    return ()=>{window.removeEventListener("blur",releaseHold);releaseHold();};
+  },[mode,s?.usbSession,s?.identity]);
   const stamp={identity:s?.identity,rev:s?.rev,scene:s?.scene};
   useEffect(()=>{
     function outside(e){ if(!root.current?.contains(e.target))setCopy(null); }
@@ -1023,6 +1176,30 @@ function GigScenes({state:s,current,enabled,locked,select,run}) {
     if(target!==d.i)run("scene-transfer",{source:d.i,target,swap:!e.altKey,...d.stamp});
   }
   return <div ref={root} className="gig-scenes">{Array.from(letters,(letter,i)=>{
+    const rowMode=gigRows[mode]?.[i < 4 ? 0 : 1];
+    if (rowMode !== "SCENE") {
+      const stomps=s?.blocks.filter(b=>b.stomp===i || b.secondaryStomp===i) || [];
+      const bankSize=mode===0 ? 8 : 4;
+      const slot=currentEntry && currentEntry.slot-currentEntry.slot%bankSize+i%bankSize;
+      const folder=folders.find(f=>f.key===currentEntry?.folder);
+      const entry=folder?.entries?.find(e=>e.slot===slot);
+      const preset=rowMode==="PRESET", available=preset ? !!entry : rowMode==="STOMP" && stomps.length>0;
+      const active=preset ? !!entry && slot===currentEntry?.slot : stomps.some(b=>{
+        if(b.secondaryStomp!==i)return !b.bypass[s.scene];
+        const parameter=b.params.find(p=>p.index===b.secondaryIndex);
+        return parameter?.values[parameter.assigned?s.scene:0]>0;
+      });
+      const label=preset ? entry?.name || "Empty" : (stomps.length===1 ? s?.singleStompLabels?.[i] : s?.stompLabels?.[i]) || stomps.map(b=>b.secondaryStomp===i ? b.secondaryFunction : b.name).join(" / ") || "—";
+      const color=preset ? "#47d9dd" : style(stomps[0]?.category || "")[2];
+      return <div className="gig-tile" key={letter} data-stomp-drop={rowMode==="STOMP" ? i : undefined} style={{"--scene-color":color,"--scene-shade":"#202020"}}>
+        <button className={"scene-face"+(active?" active":"")} disabled={!enabled || !available}
+          aria-pressed={active} onPointerDown={e=>{if(!preset && e.isPrimary && e.button===0){e.currentTarget.setPointerCapture(e.pointerId);startHold(i);}}}
+          onPointerUp={preset?undefined:releaseHold} onLostPointerCapture={preset?undefined:releaseHold}
+          onKeyDown={e=>{if(!preset && [" ","Enter"].includes(e.key)){e.preventDefault();if(!e.repeat)startHold(i);}}}
+          onKeyUp={e=>{if(!preset && [" ","Enter"].includes(e.key)){e.preventDefault();releaseHold();}}}
+          onClick={e=>{if(preset)recall(entry);else if(e.detail===0 && !held.current)run("gig-press",{index:i,mode});}}>
+          <b aria-hidden="true">{letter}</b><span>{label}</span></button></div>;
+    }
     const info=s?.sceneInfo?.[i], label=info?.label||(s?.defaultScene===i?"Default scene":"Scene "+letter);
     const color=info?.color||gigColors[i], active=current===i;
     return <div className="gig-tile" key={letter} data-gig-scene={i} data-drop={over===i||copy?.source===i}
@@ -1115,6 +1292,12 @@ function originalModelName(model, factoryOrigins) {
   return lookupOrigin("native", name) || lookupOrigin("native", name.replace(/ \((M|ST|S\/C)\)$/, "")) || null;
 }
 
+const ListOrigin = React.memo(function ListOrigin({model, factoryOrigins}) {
+  const hint = modelHintDetails(model, factoryOrigins);
+  if (!hint.original) return null;
+  return <small className="list-origin">{hint.kind !== "documented" && hint.label+" · "}{hint.original}</small>;
+});
+
 function modelHintDetails(model, factoryOrigins) {
   const original = originalModelName(model, factoryOrigins);
   if (original) return {label: "Based on", text: original, original, photo:original, kind:"documented", source:deviceList};
@@ -1160,6 +1343,8 @@ function App() {
     return ()=>media.removeEventListener("change",resize);
   },[]);
   const [libraryOpen,setLibraryOpen]=useState(false);
+  const [instrument, setInstrument] = useState("GUITAR");
+  const [cabStereo, setCabStereo] = useState(false);
   const libraryToggle=useRef(null);
   useEffect(()=>{
     const portrait=window.matchMedia(phoneEditorQuery);
@@ -1170,13 +1355,13 @@ function App() {
   useEffect(()=>{
     if(!libraryOpen)return;
     function escape(event){
-      if(event.key==="Escape" && !event.target.closest(".refresh-prompt")){
+      if(event.key==="Escape" && !event.target.closest(".refresh-prompt,.action-dialog")){
         setLibraryOpen(false);
         libraryToggle.current?.focus();
       }
     }
     function outside(event){
-      if(!event.target.closest("#block-library, .library-toggle, .refresh-prompt"))setLibraryOpen(false);
+      if(!event.target.closest("#block-library, .library-toggle, .refresh-prompt, .action-dialog"))setLibraryOpen(false);
     }
     document.addEventListener("keydown",escape);
     document.addEventListener("click",outside,true);
@@ -1220,6 +1405,40 @@ function App() {
   const [cpu,setCpu] = useState(null), [overlay,setOverlay] = useState(false);
   const s = liveState ?? preview;
   const paused = !liveState;
+  const [gigMode,setGigMode]=useState(null), [modeDraft,setModeDraft]=useState(null);
+  async function openModeConfig(){
+    if(!liveState)return;
+    try{const r=await api("gig-mode",{usbSession:s.usbSession});setModeDraft({previous:r.cycle,cycle:r.cycle});}
+    catch(error){T(error.message);}
+  }
+  useEffect(()=>{
+    if(!gig || !liveState?.usbSession){setGigMode(null);return;}
+    if(liveState.gigState)return;
+    let stopped=false,timer;
+    async function read(){
+      try {
+        const result=await api("gig-mode",{usbSession:liveState.usbSession});
+        if(!stopped)setGigMode(result.mode);
+      } catch {if(!stopped)setGigMode(null);}
+      if(!stopped)timer=setTimeout(read,1000);
+    }
+    read();
+    return ()=>{stopped=true;clearTimeout(timer)};
+  },[gig,liveState?.usbSession,!!liveState?.gigState]);
+  async function showGig(shown){
+    try{await api("gig-visible",{shown,usbSession:liveState?.usbSession});H(shown);}
+    catch(error){T(error.message);}
+  }
+  useEffect(()=>{
+    if(!gig)return;
+    const shortcut=e=>{
+      if((e.ctrlKey||e.metaKey)&&e.code==="Period"&&!e.repeat&&!e.target.closest("input,textarea,[contenteditable=true]")){
+        e.preventDefault();setParamsOpen(v=>!v);
+      }
+    };
+    window.addEventListener("keydown",shortcut);
+    return ()=>window.removeEventListener("keydown",shortcut);
+  },[gig]);
   const deviceName = (liveState ? liveState.deviceName : preview?.deviceName || lib.deviceName) || "Quad Cortex";
   useEffect(()=>{if(features.performanceLock){setLibraryOpen(false);stream.current.pending.length=0;}},[features.performanceLock]);
   const directorySlots = slots.length ? slots : cachedSlots;
@@ -1269,15 +1488,14 @@ function App() {
   function requestPluginRefresh() {
     if (pluginRefreshPending.current || lock.current) return;
     const preset=latest.current;
-    if (preset?.dirty) setRefreshPrompt(preset);
-    else refreshPlugins();
+    if (preset) setRefreshPrompt(preset);
   }
   async function chooseRefresh(choice) {
     const requested=refreshPrompt;
     setRefreshPrompt(null);
     if (choice==="cancel" || !requested || lock.current || pluginRefreshPending.current) return;
     const current=latest.current;
-    if (current?.identity!==requested.identity || current.rev!==requested.rev || current.scene!==requested.scene) {
+    if (!current || current.usbSession!==requested.usbSession || current.identity!==requested.identity || current.rev!==requested.rev || current.scene!==requested.scene || current.dirty!==requested.dirty) {
       setPluginNotice("프리셋 상태가 바뀌었습니다. Refresh를 다시 눌러 주세요.");
       return;
     }
@@ -1372,15 +1590,20 @@ function App() {
         return;
       }
       setPaused(false);
+      if(reply.gigState){
+        setGigMode(reply.gigState.mode);
+        if(reply.gigState.shown!=null)H(reply.gigState.shown);
+      }
       mode.current = "live";
       const next = reply.unchanged
-        ? { ...prevState, deviceName: reply.deviceName, scene: reply.scene, dirty: reply.dirty }
+        ? { ...prevState, gigState:reply.gigState, audition:reply.audition??null, deviceName: reply.deviceName, scene: reply.scene, dirty: reply.dirty }
         : reply;
       if (!latest.current || force) pendingLibrary.current=loadLibrary();
       if (version === epoch.current) {
         const prev = latest.current;
         if (
-          !prev ||
+          !prev || Boolean(prev.audition)!==Boolean(next.audition) ||
+          JSON.stringify(prev.gigState)!==JSON.stringify(next.gigState) ||
           prev.usbSession !== next.usbSession ||
           prev.deviceName !== next.deviceName ||
           prev.rev !== next.rev ||
@@ -1428,7 +1651,7 @@ function App() {
   const captureGeneration = useRef(0);
   const captureSequence = useRef({layout:0,rows:0});
   const [captureLayout,setCaptureLayout] = useState(null);
-  const factoryOrigins = React.useMemo(()=>features.modelHint ? indexFactoryOrigins(captureLayout) : null,[captureLayout, features.modelHint]);
+  const factoryOrigins = React.useMemo(()=>features.modelHint || features.listOrigin ? indexFactoryOrigins(captureLayout) : null,[captureLayout, features.modelHint, features.listOrigin]);
   const [modelHint,setModelHint] = useState(null);
   const modelHintTimer = useRef(null);
   useEffect(()=>()=>clearTimeout(modelHintTimer.current),[]);
@@ -1485,7 +1708,7 @@ function App() {
     }
   }
   async function run(a, d = {}, done) {
-    if(performanceLocked && !["scene","recall"].includes(a))return false;
+    if(performanceLocked && !["scene","recall","gig-press"].includes(a))return false;
     const generation=session.current;
     if (lock.current) {
       if (a === "scene") {
@@ -1653,9 +1876,91 @@ function App() {
     };
   }, [Boolean(liveState),usbPaused]);
   const [folders,setFolders]=useState([]),[folderName,setFolderName]=useState("My Presets");
-  const [directoryError,setDirectoryError]=useState("");
+  const [directoryError,setDirectoryError]=useState(""),[directorySelection,setDirectorySelection]=useState(null);
   const directoryNames=[...new Set(["Downloads","Cloud Presets","Factory Presets","My Presets",...folders.map(f=>f.name)])];
   const isDirectory=modal?.kind==="presets";
+  const [directoryTab,setDirectoryTab]=useState("Presets"), [multi,setMulti]=useState(false);
+  const [selectedSlots,setSelectedSlots]=useState([]),[clipboard,setClipboard]=useState([]);
+  const [directoryBusy,setDirectoryBusy]=useState(false), [saveDraft,setSaveDraft]=useState(null);
+  const directoryWriteLock=useRef(false);
+  const [irRows,setIRRows]=useState([]);
+  useEffect(()=>{
+    if(!isDirectory || directoryTab!=="IRs")return;
+    let current=true;
+    setIRRows([]);
+    loadIRLibrary("library").then(r=>{if(current)setIRRows(r.entries);})
+      .catch(e=>{if(current)setDirectoryError(e.message);});
+    return ()=>{current=false;};
+  },[isDirectory,directoryTab,liveState?.usbSession]);
+  useEffect(()=>{setSelectedSlots([]);setMulti(false);setClipboard([]);},[liveState?.usbSession,isDirectory]);
+  useEffect(()=>{setSelectedSlots([]);setDirectorySelection(null);setSaveDraft(null);},[folderName,isDirectory,directoryTab,liveState?.usbSession]);
+  const [actionDialog,setActionDialog]=useState(null);
+  function askAction(options){
+    const state=latest.current;
+    if(state)setActionDialog({...options,usbSession:state.usbSession,identity:state.identity,rev:state.rev,scene:state.scene,dirty:state.dirty});
+  }
+  function acceptAction(value){
+    const request=actionDialog, current=latest.current;
+    setActionDialog(null);
+    if(!request || !current || ["usbSession","identity","rev","scene","dirty"].some(k=>current[k]!==request[k])){
+      T("프리셋 상태가 변경되었습니다. 다시 시도하세요.");return;
+    }
+    request.apply(value);
+  }
+  useEffect(()=>setActionDialog(null),[liveState?.usbSession]);
+  async function directoryWrite(operation){
+    if(directoryWriteLock.current || performanceLocked || !latest.current)return;
+    directoryWriteLock.current=true;setDirectoryBusy(true);setDirectoryError("");
+    const stamp=latest.current;
+    const command=(action,data)=>api(action,{usbSession:stamp.usbSession,identity:stamp.identity,rev:stamp.rev,scene:stamp.scene,...data});
+    try {await operation(command);setSelectedSlots([]);}
+    catch(error){setDirectoryError(error.message);}
+    finally{
+      try{await readPresets(true);}catch(error){setDirectoryError(error.message);}
+      directoryWriteLock.current=false;setDirectoryBusy(false);
+    }
+  }
+  const writableFolder=folders.find(f=>f.name===folderName && f.local && (f.key.startsWith("/media/p4/Presets/") || f.key==="demo" || f.key.startsWith("demo/")) && f.name!=="Factory Presets");
+  function saveAs(){
+    if(!writableFolder)return;
+    const slots=[...(writableFolder.emptySlots || [])].sort((a,b)=>Math.abs(a-(currentEntry?.slot??0))-Math.abs(b-(currentEntry?.slot??0)) || a-b);
+    if(!slots.length){setDirectoryError("No empty slot");return;}
+    setSaveDraft({slot:slots[0],name:s?.name || "",identity:s.identity,rev:s.rev,scene:s.scene});
+  }
+  function submitSaveAs(e){
+    e.preventDefault();
+    if(!saveDraft?.name.trim() || !writableFolder)return;
+    const {identity,rev,scene,name,slot}=saveDraft;
+    if(!writableFolder.emptySlots.includes(slot) || identity!==s.identity || rev!==s.rev || scene!==s.scene){
+      setDirectoryError("Preset or slot changed. Open Save As again.");setSaveDraft(null);return;
+    }
+    directoryWrite(async command=>{
+      await command("save-as",{folder:writableFolder.key,slot,name:name.trim(),instrument:currentEntry?.instrument??0,identity,rev,scene});
+      setSaveDraft(null);
+    });
+  }
+  function pastePresets(){
+    const first=directorySelection?.folder===writableFolder?.key && directorySelection?.empty ? directorySelection.slot : 0;
+    const slots=(writableFolder?.emptySlots || []).filter(slot=>slot>=first).sort((a,b)=>a-b);
+    if(slots.length<clipboard.length){setDirectoryError("Not enough empty slots");return;}
+    askAction({title:"Paste presets",message:"Each source will play on the Quad Cortex. Preset tags are not copied.",action:"Paste",apply:()=>directoryWrite(async command=>{
+      for(const [index,source] of clipboard.entries()){
+        await command("preset-copy",{folder:writableFolder.key,slot:slots[index],source});
+        setClipboard(remaining=>remaining.filter(v=>v!==source));
+      }
+    })});
+  }
+  function selectDirectoryRow(entry,event){
+    if(modal?.intent==="recall" && !multi && !event.ctrlKey && !event.metaKey){recall(entry);return;}
+    if(!(event.ctrlKey || event.metaKey || multi)){setDirectorySelection(entry);return;}
+    if(entry.empty){setDirectorySelection(entry);return;}
+    if(!multi && directorySelection && !directorySelection.empty && directorySelection.slot!==entry.slot){
+      setSelectedSlots([directorySelection,entry]);setMulti(true);return;
+    }
+    setMulti(true);
+    setSelectedSlots(rows=>rows.some(r=>r.slot===entry.slot && r.folder===entry.folder)
+      ? rows.filter(r=>r.slot!==entry.slot || r.folder!==entry.folder) : [...rows,entry]);
+  }
   function refreshDirectory() {
     setDirectoryError("");
     readPresets(true).catch(error=>setDirectoryError(error.message));
@@ -1668,25 +1973,38 @@ function App() {
     });
   },[isDirectory,folders,folderName]);
   const [recalled,setRecalled]=useState(null);
-  const currentEntry=recalled && s && recalled.identity===s.identity ? recalled : directorySlots.find(x=>x.name===s?.name);
-  function directory() {
-    setFolderName(folders.find(f=>f.key===currentEntry?.folder)?.name || "My Presets");K(Math.floor((currentEntry?.slot??0)/8));F("");
-    M({kind:"presets"});
+  const bankWidth=[3,4,5,7].includes(liveState?.gigState?.mode ?? gigMode) ? 4 : 8;
+  const deviceLocation=liveState?.gigState?.location;
+  const liveFolder=folders.find(f=>f.key===deviceLocation?.folder);
+  const currentEntry=deviceLocation ? {...deviceLocation,...liveFolder?.entries?.find(e=>e.slot===deviceLocation.slot)} : recalled && s && recalled.identity===s.identity ? recalled : directorySlots.find(x=>x.name===s?.name);
+  function directory(intent="manage") {
+    setDirectoryTab("Presets");setFolderName(intent==="save-as" ? "My Presets" : folders.find(f=>f.key===currentEntry?.folder)?.name || "My Presets");K(Math.floor((currentEntry?.slot??0)/bankWidth));F("");
+    M({kind:"presets",intent});
   }
-  function recall(entry) {
-    if (!s || !entry) return;
-    if (
-      s.dirty &&
-      !confirm("미저장 편집을 버리고 " + entry.name + "로 전환할까요?")
-    )
+  useEffect(()=>{
+    if(modal?.intent==="save-as" && writableFolder && s){
+      saveAs();M({kind:"presets",intent:"manage"});
+    }
+  },[modal?.intent,writableFolder,s?.identity]);
+  async function recall(entry) {
+    const stamp=latest.current;
+    if(!stamp || !entry)return;
+    if(lock.current)await lock.current;
+    if(lock.current||stamp.identity!==latest.current?.identity||stamp.usbSession!==latest.current?.usbSession)return;
+    if(folders.some(f=>f.key===entry.folder&&!f.local)){
+      setDirectorySelection(entry);
       return;
-    run("recall", { ...entry, discard: s.dirty }, result => {
+    }
+    if (!s || !entry) return;
+    const load=()=>run("recall", { ...entry, discard: s.dirty }, result => {
       setRecalled({...entry,identity:result.identity});
       M(null);
       P(null);
       C("");
       G(0);
     });
+    if(s.dirty)askAction({title:"프리셋 전환",message:"미저장 편집을 버리고 "+entry.name+"로 전환할까요?",action:"버리고 전환",apply:load});
+    else load();
   }
   async function adjacent(offset) {
     const generation=session.current;
@@ -1709,6 +2027,10 @@ function App() {
   function reveal(block) {
     const plugin =
       block?.plugin || lib.models.find((m) => m.model === block?.model)?.plugin;
+    if (!plugin && block && hasInstrumentSelector(block.category)) {
+      setInstrument(libraryInstrument(block.category));
+      if (family(block.category) === "Cab") setCabStereo(stereoCab(block.category));
+    }
     C(plugin ? "Plugins" : block?.category || "");
     if (plugin) setProduct(plugin);
   }
@@ -1730,17 +2052,21 @@ function App() {
     const panel = main.querySelector(".panel"), gigPanel = main.querySelector(".gig-panel");
     const footer = shell.querySelector("footer");
     function measure() {
-      // Use the height of four full rows even when only two are currently visible.
+      if(!panel)return;
+      // Measure the same layout in both states; the compact rules also resize the editor and Gig View.
+      const compactPair=board.getAttribute("data-pair");
+      if(compactPair!=null)board.removeAttribute("data-pair");
       const rowHeight = parseFloat(getComputedStyle(board).gridTemplateRows);
       const gridTop = grid.getBoundingClientRect().top - shell.getBoundingClientRect().top;
       const required = gridTop + rowHeight * 4 + grid.offsetHeight - grid.clientHeight
         + parseFloat(getComputedStyle(panel).marginTop) + panel.scrollHeight
         + (gigPanel?.offsetHeight || 0) + footer.offsetHeight + parseFloat(getComputedStyle(shell).paddingBottom);
+      if(compactPair!=null)board.setAttribute("data-pair",compactPair);
       setNeedsTwoRows(required > document.documentElement.clientHeight + 1);
     }
     measure();
     const observer = new ResizeObserver(measure);
-    for (const el of [main, board, panel, ...panel.children, main.querySelector(".bar"),
+    for (const el of [main, board, panel, ...(panel?.children || []), main.querySelector(".bar"),
                       shell.querySelector("header"), gigPanel, footer]) {
       if (el) observer.observe(el);
     }
@@ -1752,7 +2078,7 @@ function App() {
     if (!editingBranch) return;
     function dismiss(event) {
       if (event.isPrimary && event.button === 0 &&
-          !event.target.closest(".route-node, .branch-panel, .param-options")) P(null);
+          !event.target.closest(".route-node, .branch-panel, .folded-editor, .param-options")) P(null);
     }
     document.addEventListener("pointerdown", dismiss, true);
     return ()=>document.removeEventListener("pointerdown", dismiss, true);
@@ -1778,7 +2104,7 @@ function App() {
       done?.(result);
     });
   }
-  function placeModel(model, target) {
+  function placeModel(model, target, audition=false) {
     clearTimeout(modelHintTimer.current);
     if (features.modelHint) {
       setModelHint(modelHintDetails(model, factoryOrigins));
@@ -1786,6 +2112,15 @@ function App() {
     }
     if (target?.col == null) return;
     const {row,col} = target;
+    if(audition && at(row,col)){
+      const pending=s?.audition;
+      if(pending && (pending.row!==row||pending.col!==col))return;
+      if(at(row,col).model===model.model && (at(row,col).capture||"")===(model.capture||"")){
+        if(pending)return run("audition-accept");
+        return;
+      }
+      return run("audition-start",{row,col,...placement(model)},()=>{P({row,col});G(0)});
+    }
     return remember("place", {row,col,...placement(model)}, () => {
       P({row,col});
       reveal(model);
@@ -1793,6 +2128,15 @@ function App() {
       if (window.matchMedia(phoneEditorQuery).matches) setLibraryOpen(false);
     });
   }
+  useEffect(()=>{
+    if(!s?.audition||paused)return;
+    const key=e=>{
+      if(e.repeat||e.target.closest("input,textarea,select,dialog,[role=dialog]"))return;
+      if(e.key==="Escape"||e.key==="Enter"){e.preventDefault();run(e.key==="Escape"?"audition-cancel":"audition-accept");}
+    };
+    document.addEventListener("keydown",key);
+    return ()=>document.removeEventListener("keydown",key);
+  },[s?.audition,s?.rev,paused]);
   function travel(action) {
     const h = history.current,
       source = h[action],
@@ -1813,7 +2157,11 @@ function App() {
       G(0);
     });
   }
-  const powerButton = active && <BlockPower key={[s.identity,active.row,active.col,active.model].join("-")} block={active} scene={s.scene} disabled={paused} action={(action)=>queueEditorEdit(action,{})}/>;
+  const editorToggle = gig && <button className="editor-fold" aria-expanded={paramsOpen}
+    aria-label={(paramsOpen?"Collapse":"Expand")+" parameter editor"} onClick={()=>setParamsOpen(v=>!v)}>
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d={paramsOpen?"m3 6 5 5 5-5":"m3 10 5-5 5 5"} fill="none" stroke="currentColor" strokeWidth="1.6"/></svg>
+  </button>;
+  const powerButton = active && <><BlockPower key={[s.identity,active.row,active.col,active.model].join("-")} block={active} scene={s.scene} disabled={paused} action={(action)=>queueEditorEdit(action,{})}/>{editorToggle}</>;
   const perPage=compactParams?6:10;
   let displayedParams=active?.params;
   if(active?.model===18007){
@@ -1827,9 +2175,13 @@ function App() {
   const pageCount=active?.model===26003 ? 1 : looperSelected ? 2 : Math.ceil(panelSlots.length/perPage);
   const shownPage=Math.min(page,Math.max(0,pageCount-1));
   const [copied,setCopied]=useState(null);
-  const [looperRevision,setLooperRevision]=useState(0);
+  const canPaste=copied && copied.session===s?.usbSession;
+  const [looperLayoutVersion,setLooperLayoutVersion]=useState(0);
   const queryBlock=(a,d={})=>api(a,{usbSession:s.usbSession,identity:s.identity,rev:s.rev,scene:s.scene,row:active.row,col:active.col,...d});
-  const editorMenu = active && <BlockMenu key={[s.identity,active.row,active.col,active.model].join("-")} block={active} blocks={s.blocks} disabled={paused} action={blockAction} query={queryBlock} color={style(active.category)[2]} onLooperReset={()=>setLooperRevision(v=>v+1)} copy={key=>setCopied({session:s.usbSession,key})} paste={copied && copied.session===s.usbSession?()=>blockAction("block-paste",{clipboard:copied.key}):null}/>;
+  function paste(row,col){
+    if(canPaste)return remember("block-paste",{row,col,clipboard:copied.key},()=>P({row,col}));
+  }
+  const editorMenu = active && <BlockMenu key={[s.identity,active.row,active.col,active.model].join("-")} block={active} blocks={s.blocks} disabled={paused||!!s.audition} action={blockAction} query={queryBlock} color={style(active.category)[2]} onLooperReset={()=>setLooperLayoutVersion(v=>v+1)} copy={key=>setCopied({session:s.usbSession,key})} paste={canPaste?()=>paste(active.row,active.col):null}/>;
   function blockAction(a, d = {}, done) {
     if (a==="assign") return queueEditorEdit(a,{index:d.index},done);
     if (active) return queueEditorEdit(a,d,done);
@@ -1871,6 +2223,12 @@ function App() {
       D(null);
       if (ev.type === "pointercancel") return;
       if (g.moved) {
+        const stompTile=document.elementFromPoint(ev.clientX,ev.clientY)?.closest("[data-stomp-drop]");
+        if(stompTile && src.row!=null && !performanceLocked && !paused){
+          if(latest.current?.rev===s.rev && latest.current?.usbSession===s.usbSession && latest.current?.identity===s.identity)
+            remember("stomp",{row:src.row,col:src.col,switch:Number(stompTile.dataset.stompDrop),identity:s.identity,rev:s.rev,scene:s.scene});
+          return;
+        }
         const cell = target(ev);
         if (!cell) return;
         const [row, col] = cell.dataset.cell.split(":").map(Number);
@@ -1886,7 +2244,7 @@ function App() {
             },
           );
       } else if (src.row != null) select(src.row, src.col);
-      else placeModel(src,picked);
+      else placeModel(src,picked,true);
     }
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", stop);
@@ -1924,7 +2282,9 @@ function App() {
         : category === "Plugins"
           ? lib.models.filter((m) => m.plugin === product)
           : lib.models.filter(
-              (m) => !m.plugin && family(m.category) === family(category),
+              (m) => !m.plugin && family(m.category) === family(category)
+                && (!hasInstrumentSelector(category) || libraryInstrument(m.category) === instrument)
+                && (family(category) !== "Cab" || stereoCab(m.category) === cabStereo),
             );
     const needle = filter.trim().toLowerCase();
     return entries
@@ -1939,7 +2299,7 @@ function App() {
             ? categoryRank(a.category) - categoryRank(b.category)
             : 0) || byName(a.name, b.name),
       );
-  }, [category, captures, lib, product, filter]);
+  }, [category, captures, lib, product, filter, instrument, cabStereo]);
   const modelRow = (m) => (
     <button
       key={m.capture || m.model}
@@ -1953,7 +2313,7 @@ function App() {
       }
       onPointerDown={(e) => gesture(e, m)}
       onClick={(e) => {
-        if (e.detail === 0) placeModel(m,picked);
+        if (e.detail === 0) placeModel(m,picked,true);
       }}
     >
       {m.capture ? (
@@ -1967,6 +2327,7 @@ function App() {
       )}
       <span>
         {m.name}
+        {features.listOrigin && <ListOrigin model={m} factoryOrigins={factoryOrigins}/>}
         {m.capture && (
           <small>
             V{m.version} · {m.author}
@@ -1990,9 +2351,7 @@ function App() {
       )}
       {((category === "Neural Capture" && captures) ||
         (category === "Plugins" && product)) && <small>{items.length}개</small>}
-      {category==="Plugins" || category==="Neural Capture"
-        ? <PagedRows rows={items} render={modelRow} listKey={[category,product,filter].join("|")}/>
-        : <EffectGroups key={category+"|"+filter} rows={items} render={modelRow} listKey={category+"|"+filter}/>}
+      <PagedRows rows={items} render={modelRow} listKey={[category, product, filter, instrument, cabStereo].join("|")}/>
     </>
   );
   // The app bundle is ready. The remaining lights follow actual request boundaries.
@@ -2023,11 +2382,11 @@ function App() {
           </span>
         </div>
         {!paused && <><nav>
-          <button className={!gig && !modal ? "current" : ""} onClick={() => {M(null);H(false)}}>
+          <button className={!gig && !modal ? "current" : ""} onClick={() => {M(null);if(gig)showGig(false)}}>
             GRID
           </button>
-          <button className={modal?"current":""} onClick={() => directory("presets")}>DIRECTORY</button>
-          <button className={gig && !modal ? "current" : ""} onClick={() => {M(null);H(!gig)}}>
+          <button className={modal?"current":""} onClick={() => directory()}>DIRECTORY</button>
+          <button className={gig && !modal ? "current" : ""} onClick={() => {M(null);showGig(!gig)}}>
             GIG VIEW
           </button>
         </nav>
@@ -2082,11 +2441,21 @@ function App() {
               </div>}
               {category && !lib.models.length ? <button onClick={()=>C("")}>‹　{category}</button> : category ? (
                 <>
-                  <button onClick={() => C("")}>‹　{family(category)}</button>
+                  <div className="model-list-heading">
+                    <button onClick={() => C("")}>‹　{family(category)}</button>
+                    {family(category) === "Cab" && <button className="cab-mode" role="switch" aria-label="Stereo cabinet"
+                      aria-checked={cabStereo} onClick={()=>setCabStereo(on=>!on)}>
+                      {cabStereo ? "STEREO" : "MONO"}<i aria-hidden="true"/>
+                    </button>}
+                  </div>
+                  {hasInstrumentSelector(category) && <div className="instrument-selector" role="group" aria-label="Instrument">
+                    {["GUITAR", "BASS"].map(value=><button key={value} aria-pressed={instrument===value}
+                      onClick={()=>setInstrument(value)}>{value}</button>)}
+                  </div>}
                   {category === "Plugins" ? (
                     <>{features.probe && <><button onClick={requestPluginRefresh} disabled={syncingPlugins || busy}>Refresh ↻</button>
                     {lib.checkedAt && <small>{t("마지막 검사")} · {new Date(lib.checkedAt*1000).toLocaleString()}</small>}
-                    <small className="plugin-sync-note" role="status">{pluginNotice || "Refresh로 빈 프리셋에서 플러그인 전원을 검사합니다."}</small></>}
+                    <small className="plugin-sync-note" role="status">{pluginNotice || "Refresh를 누르면 빈 프리셋으로 잠시 이동해 블록을 켜고 끌 수 있는지 검사합니다."}</small></>}
                     {[["OWNED PLUGINS",plugins.filter(id=>lib.owned?.includes(String(id)))],["ALL PLUGINS",plugins.filter(id=>!lib.owned?.includes(String(id)))]].filter(([,ids])=>ids.length).map(([title,ids])=><details key={title} className="plugin-section" open>
                       <summary>{title}</summary>
                         {ids.map((id) => (
@@ -2143,6 +2512,9 @@ function App() {
             G(0);
           }
         }}>
+          {s?.audition && !paused && <div className="audition-bar"><span>Auditioning · Replacing {s.audition.original}</span>
+            <button onClick={()=>run("audition-cancel")}>Cancel · Esc</button><button onClick={()=>run("audition-accept")}>Accept · Enter</button></div>}
+          {canPaste && picked?.col!=null && !at(picked.row,picked.col) && !paused && !performanceLocked && <button onClick={()=>paste(picked.row,picked.col)}>Paste Virtual Device</button>}
           <div className="bar">
             <button
               disabled={!s || busy}
@@ -2158,15 +2530,15 @@ function App() {
             >
               ›
             </button>
-            <button className="preset" data-dirty={Boolean(s?.dirty)} onClick={() => directory("presets")}>
-              {currentEntry ? slotName(currentEntry.slot) + "　" : ""}
+            <button className="preset" data-dirty={Boolean(s?.dirty)} onContextMenu={e=>{if(!paused && !performanceLocked){e.preventDefault();directory("save-as");}}} onClick={() => directory("recall")}>
+              {currentEntry ? slotName(currentEntry.slot,bankWidth) + "　" : ""}
               {s?.name || (currentEntry?.empty ? "Empty" : "Quad Cortex")}
               {s?.dirty ? "*" : ""}
             </button>
             <button
               disabled={performanceLocked || !s || paused || busy || !s.dirty}
               aria-label="현재 프리셋 저장" title="현재 프리셋 저장"
-              onClick={() => run("save")}
+              onClick={() => liveFolder?.name==="Factory Presets" ? directory("save-as") : run("save")}
             >
               <SaveIcon/>
             </button>
@@ -2209,6 +2581,7 @@ function App() {
                                   }
                                   title={overlay && Number.isFinite(cpu?.columns?.[row]?.[col])
                                     ? b.name+" · CPU "+cpu.columns[row][col].toFixed(1)+"%" : b.name}
+                                  data-muted-block={Boolean(b.muteBypass && b.bypass[s.scene])}
                                   aria-label={b.name}
                                   aria-pressed={selected}
                                   onPointerDown={(e) => !performanceLocked && gesture(e, b)}
@@ -2264,24 +2637,26 @@ function App() {
                   {features.pairCpu && overlay && s && <GridCpuTotals cpu={cpu} blocks={s.blocks} pair={pair}/>}
                 </div>
               </div>
+              {gig && !paramsOpen && (active || route) && (!performanceLocked || looperSelected) &&
+                <section className="panel folded-editor"><div className="panelhead"><span className="grow">{active?.name || ({input:"Input gate control",output:"Lane output control",start:"Splitter",end:"Mixer"})[route?.part]}</span>{editorToggle}</div></section>}
               {!performanceLocked && route && (!gig || paramsOpen) && <RoutePanel key={[s.identity,s.scene,route.row,route.part].join("-")} route={route} state={s}
-                open={openRoute} paused={paused} commit={writeKnob}
+                open={openRoute} toggle={editorToggle} paused={paused} commit={writeKnob}
                 setPoints={points=>queueEditorEdit("split",points)}
                 assign={p=>queueEditorEdit("route-assign",{index:p.index})}/>}
-              {looperSelected && performanceLocked && (!gig || paramsOpen) && <LooperPanel key={[s.identity,active.row,active.col,looperRevision].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} />}
+              {looperSelected && performanceLocked && (!gig || paramsOpen) && <><div className="panelhead"><span className="grow">{active.name}</span>{editorToggle}</div><LooperPanel key={[s.identity,active.row,active.col,looperLayoutVersion].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} /></>}
               {!performanceLocked && active && (!gig || paramsOpen) && (active.irSlots ? <IRPanel key={[s.identity,active.row,active.col,active.model].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index})} select={(slot,entry)=>blockAction("ir-select",{slot,key:entry.key,name:entry.name})} load={loadIRLibrary}/> : isGraphicEQ(active) ? <GraphicPanel key={[s.identity,active.row,active.col,active.model,s.scene].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : [4000,4001].includes(active.model) ? <ParametricPanel key={[s.identity,active.row,active.col].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : [18012,30001].includes(active.model) ? React.createElement(active.model===18012?MultivoicerPanel:SynthPanel,{key:[s.identity,active.row,active.col,active.model,s.scene].join(":"),block:active,scene:s.scene,Parameter:BlockParameter,menu:editorMenu,power:powerButton,readOnly:paused,write:writeKnob,assign:p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}) : active.params.some(p=>p.index===1 && p.textOptions) && active.params.some(p=>p.index===9 && p.textOptions) ?
                 <CabinetPanel isInactive={isInactive} menu={editorMenu} key={[s.identity,active.row,active.col,active.model,s.scene,usbPaused].join("-")} block={active} scene={s.scene}
                   readOnly={paused} previewCabinet={usbPaused ? previewCabinet : null} commit={writeKnob} Parameter={BlockParameter}
                   assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}
                   powerButton={powerButton}/> : (
                 <section
-                  className={active.model===26003 ? "panel effect-panel crusher-panel" : "panel effect-panel"}
+                  className={"panel effect-panel"+(looperSelected?" loop-editor":active.model===26003?" crusher-panel":"")}
                   style={{ "--c": active.model===26003?"#ff8400":style(active.category)[2] }}
                 >
                   <div className="panelhead">
                     {editorMenu}<span>{active.category}</span>
                     <b className="grow" style={{ color: "var(--c)" }}>
-                      {active.name}
+                      {active.name}{active.legacy && " (Legacy)"}
                     </b>
                     {pageCount>1 && active.model!==26003 && Array.from(
                       { length: pageCount },
@@ -2296,9 +2671,9 @@ function App() {
                         </button>
                       ),
                     )}
-                    {powerButton}
+                    {looperSelected ? editorToggle : powerButton}
                   </div>
-                  {looperSelected && !shownPage && <LooperPanel key={[s.identity,active.row,active.col,looperRevision].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} />}
+                  {looperSelected && !shownPage && <LooperPanel key={[s.identity,active.row,active.col,looperLayoutVersion].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} />}
                   <ParameterPage key={[s.identity,active.row,active.col,active.model].join("-")}
                     compact={compactParams} multiple={pageCount>1} muted={active.bypass[s.scene]}
                     turn={delta=>G(Math.max(0,Math.min(pageCount-1,shownPage+delta)))}>
@@ -2313,7 +2688,7 @@ function App() {
                           s.scene,
                         ].join("-")}
                         meterTarget={liveState?{row:active.row,col:active.col,identity:s.identity,usbSession:s.usbSession}:null}
-                        p={active.model===26003?{...p,crusher:true}:p}
+                        p={active.model===26003?{...p,crusher:true}:looperSelected && [10,11].includes(p.index)?{...p,offAt:p.index===10?0:1}:p}
                         readOnly={paused}
                         disabled={isInactive(p, active.params, s.scene) || (looperSelected && [19,20,22].includes(p.index) && !active.params.find(x=>x.index===18)?.values[s.scene])}
                         scene={s.scene}
@@ -2327,8 +2702,11 @@ function App() {
               {gig && (
                 <section className="gig-panel" aria-label="Gig view">
                   <div className="gig-side">
-                    <div>Gig view</div>
-                    <strong>⊞　SCENE</strong>
+                    <div>Gig view <button aria-label="Modes configuration" disabled={!liveState} onClick={openModeConfig}>⋮</button></div>
+                    <button className="gig-mode" disabled={gigMode==null || !liveState} onClick={async()=>{
+                      try{const r=await api("gig-cycle",{mode:gigMode,usbSession:s.usbSession});setGigMode(r.mode);}
+                      catch(error){T(error.message);}
+                    }}>{gigRows[gigMode] ? [...new Set(gigRows[gigMode])].join(" / ") : "—"}</button>
                     <button
                       disabled={!active && !route}
                       aria-pressed={paramsOpen}
@@ -2337,7 +2715,7 @@ function App() {
                       Parameter Editor　◉
                     </button>
                   </div>
-                  <GigScenes locked={performanceLocked} key={String(s?.identity)+String(!!liveState)+performanceLocked} run={run} state={s} current={pendingScene ?? s?.scene} enabled={liveState} select={i=>run("scene",{target:i})}/>
+                  <GigScenes onError={T} mode={gigMode} currentEntry={currentEntry} folders={folders} recall={recall} locked={performanceLocked} key={String(s?.identity)+String(!!liveState)+performanceLocked} run={run} state={s} current={pendingScene ?? s?.scene} enabled={liveState} select={i=>run("scene",{target:i})}/>
                 </section>
               )}
             </>
@@ -2346,7 +2724,7 @@ function App() {
       </div>}
       {!paused && <><footer>
         <FooterTools report={T} {...{api,paused,busy,run,refresh,cpu,setCpu,overlay,setOverlay}} s={liveState || (usbPaused ? preview : null)} />
-        <button className="foot-gig" aria-pressed={gig} onClick={() => H(!gig)}>
+        <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
         <span className="foot-version">Cortec Remote v0.11.3</span>
@@ -2373,27 +2751,70 @@ function App() {
       </>}
       {settingsOpen && <DeviceSettings features={features} changeFeature={changeFeature} key={trialTicket || "settings"} settingsLanguage={settingsLanguage} api={api} network={network} onNetwork={updateNetwork} online={!!liveState && !paused && !performanceLocked} close={()=>setSettingsOpen(false)}/>}
       {!paused && ioOpen && <IOSettings api={api} readOnly={paused || performanceLocked} close={()=>setIOOpen(false)}/>}
+      {modeDraft && <Modal title="Modes configuration" close={()=>setModeDraft(null)}>
+        {modeDraft.cycle.map((n,i)=><div key={i}><select aria-label={"Mode slot "+(i+1)} value={n}
+          onChange={e=>setModeDraft({...modeDraft,cycle:modeDraft.cycle.map((m,j)=>i===j?Number(e.target.value):m)})}>
+          {gigRows.map((rows,v)=><option key={v} value={v}>{[...new Set(rows)].join(" / ")}</option>)}</select>
+          <button disabled={modeDraft.cycle.length===1} onClick={()=>setModeDraft({...modeDraft,cycle:modeDraft.cycle.filter((_,j)=>j!==i)})}>Remove</button></div>)}
+        {modeDraft.cycle.length<3 && <button onClick={()=>setModeDraft({...modeDraft,cycle:[...modeDraft.cycle,[0,1,2].find(n=>!modeDraft.cycle.includes(n))]})}>Add mode</button>}
+        <button disabled={performanceLocked || new Set(modeDraft.cycle).size!==modeDraft.cycle.length || modeDraft.cycle.filter(m=>m>=3).length>1 || modeDraft.cycle.every(m=>m>=3)} onClick={async()=>{
+          try{const r=await api("gig-config",{...modeDraft,usbSession:s.usbSession});setGigMode(r.mode);setModeDraft(null);}
+          catch(error){T(error.message);}
+        }}>Apply</button>
+      </Modal>}
       {!paused && modal && (
-        <DirectoryFrame close={close}>
-          <aside><small>PRESETS</small>{directoryNames.map(name=><button key={name} aria-pressed={folderName===name} onClick={()=>{setFolderName(name);K(0);F("")}}>{name}</button>)}</aside>
-          <section><div className="directory-tools"><input aria-label="프리셋 검색" placeholder="Search" value={search} onChange={e=>F(e.target.value)}/><button aria-label="Refresh Directory" title="Refresh Directory" onClick={refreshDirectory}>↻</button><button onClick={close} aria-label="Directory 닫기">×</button></div>
+        <DirectoryFrame close={close} onKeyDown={e=>{
+          if(!isDirectory || directoryTab!=="Presets" || performanceLocked || paused || directoryBusy || e.target.closest("input,textarea,select") || !(e.ctrlKey || e.metaKey))return;
+          const key=e.key.toLowerCase();
+          if(key==="c" && (selectedSlots.length || directorySelection && !directorySelection.empty)){
+            e.preventDefault();setClipboard(selectedSlots.length ? selectedSlots : [directorySelection]);setMulti(true);
+          }else if(key==="v" && writableFolder && clipboard.length && !s.dirty){
+            e.preventDefault();pastePresets();
+          }
+        }}>
+          <aside><div role="group" aria-label="Directory type">{["Presets","Captures","IRs"].map(tab=><button key={tab} aria-pressed={directoryTab===tab} onClick={()=>{setDirectoryTab(tab);F("");setDirectoryError("");}}>{tab}</button>)}</div>{directoryTab==="Presets" && directoryNames.map(name=><button key={name} aria-pressed={folderName===name} onClick={()=>{setFolderName(name);setDirectorySelection(null);K(0);F("")}}>{name}</button>)}{directoryTab==="Presets" && <button disabled={paused||performanceLocked||directoryBusy} onClick={()=>askAction({title:"New Setlist",input:"Setlist name",action:"Create",apply:name=>directoryWrite(command=>command("setlist-create",{name}))})}>New Setlist</button>}</aside>
+          <section><div className="directory-tools"><div className="directory-search"><input aria-label="프리셋 검색" placeholder="Search" hidden={directoryTab==="Captures"} value={search} onChange={e=>F(e.target.value)}/><button hidden={directoryTab!=="Presets"} aria-label="Refresh Directory" title="Refresh Directory" onClick={refreshDirectory}>↻</button></div>
+            {directoryTab==="Presets" && <div className="directory-actions" role="group" aria-label="Preset actions">            <button disabled={!s||paused||!writableFolder||performanceLocked||directoryBusy} onClick={saveAs}>Save As…</button>
+            <button aria-pressed={multi} disabled={directoryBusy||performanceLocked} onClick={()=>{setMulti(!multi);setSelectedSlots([]);}}>Select</button>
+            {!multi && <button disabled={!directorySelection || paused || directoryBusy || !folders.some(f=>f.local && f.key===directorySelection.folder)} onClick={()=>recall(directorySelection)}>Load</button>}
+            {multi && <><button disabled={!selectedSlots.length||directoryBusy} onClick={()=>setClipboard(selectedSlots)}>Copy</button>
+            <button disabled={!writableFolder||!clipboard.length||directoryBusy||s.dirty} onClick={pastePresets}>Paste</button>
+            <button disabled={!writableFolder||!selectedSlots.length||directoryBusy} onClick={()=>{
+              askAction({title:"Delete presets",message:"Delete "+selectedSlots.length+" selected presets?",action:"Delete",apply:()=>directoryWrite(async command=>{
+                for(const entry of selectedSlots)await command("preset-delete",entry);
+              })});
+            }}>Delete</button></>}
+            </div>}
+            <button className="directory-close" onClick={close} aria-label="Directory 닫기">×</button></div>
           {directoryError && <button onClick={refreshDirectory}>{t(directoryError)} · {t("다시 읽기")}</button>}
+          {directoryTab==="Captures" ? <CaptureBrowser t={t} layout={captureLayout} captures={captures} error={captureError}
+            retry={part=>readCaptures(true,part)} render={m=><div className="entry" key={m.capture}>{m.name} <small>{m.author}</small></div>}/>
+          :directoryTab==="IRs" ? <div>{irRows.filter(ir=>ir.name.toLowerCase().includes(search.toLowerCase())).map(ir=><div className="entry" key={ir.key}>{ir.name}</div>)}</div>
+          :<>
+          {saveDraft && writableFolder && <div className="directory-save-as">
+            <PresetNameEditor name={saveDraft.name} disabled={directoryBusy} onDone={name=>setSaveDraft(d=>d && {...d,name})}/>
+            <label>Empty slot <select value={saveDraft.slot} onChange={e=>setSaveDraft({...saveDraft,slot:Number(e.target.value)})}>
+              {writableFolder.emptySlots.map(slot=><option key={slot} value={slot}>{slotName(slot,bankWidth)}</option>)}</select></label>
+            <button type="button" disabled={directoryBusy || !saveDraft.name.trim()} onClick={submitSaveAs}>Save</button>
+            <button type="button" disabled={directoryBusy} onClick={()=>setSaveDraft(null)}>Cancel</button>
+          </div>}
           {!loadingPresets && !directoryError && !directoryRows.length && <p>{t("항목 없음")}</p>}
           {loadingPresets && !directoryRows.length && <p role="status">{t("프리셋 목록을 읽는 중…")}</p>}
-          <div className="picker"><div className="banks">{!["Downloads","Cloud Presets"].includes(folderName) && Array.from({length:32},(_,i)=><button key={i} className={bank===i?"on":""} onClick={()=>{
+          <div className="picker"><div className="banks">{!["Downloads","Cloud Presets"].includes(folderName) && Array.from({length:256/bankWidth},(_,i)=><button key={i} className={bank===i?"on":""} onClick={()=>{
             K(i);F("");requestAnimationFrame(()=>document.querySelector(`.preset-directory-view [data-bank="${i}"]`)?.scrollIntoView({block:"start"}));
           }}>{i+1}</button>)}</div>
           <div className="directory" key={folderName}>
-            {(["Downloads","Cloud Presets"].includes(folderName)?[null]:Array.from({length:32},(_,i)=>i)).map(group=>{
-              const rows=directoryRows.filter(x=>(group===null||Math.floor(x.slot/8)===group)&&x.name.toLowerCase().includes(search.toLowerCase()));
+            {(["Downloads","Cloud Presets"].includes(folderName)?[null]:Array.from({length:256/bankWidth},(_,i)=>i)).map(group=>{
+              const rows=directoryRows.filter(x=>(group===null||Math.floor(x.slot/bankWidth)===group)&&x.name.toLowerCase().includes(search.toLowerCase()));
               if(!rows.length)return null;
               return <section key={group??"all"} data-bank={group}>
                 {group!==null && <small>BANK {group+1}</small>}
-                {rows.map((x,i)=><button key={JSON.stringify([x.folder,x.slot,x.name,i])} disabled={paused||busy||folders.some(f=>f.key===x.folder&&!f.local)} onClick={()=>recall(x)}>{group!==null && <span className="preset-slot">{slotName(x.slot)}</span>}<span className="preset-name" title={x.name}><span>{x.name}</span><InstrumentTag value={x.instrument}/></span>{x.author && <small title={x.author}>{x.author}</small>}</button>)}
+                {rows.map((x,i)=><button key={JSON.stringify([x.folder,x.slot,x.name,i])} aria-pressed={multi ? selectedSlots.some(r=>r.folder===x.folder && r.slot===x.slot) : directorySelection?.folder===x.folder && directorySelection?.slot===x.slot} disabled={paused||directoryBusy} onClick={e=>selectDirectoryRow(x,e)} onDoubleClick={()=>{if(!multi && modal?.intent!=="recall")recall(x);}} onKeyDown={e=>{if(e.key==="Enter"&&!multi){e.preventDefault();recall(x);}}}>{group!==null && <span className="preset-slot">{slotName(x.slot,bankWidth)}</span>}<span className="preset-name" title={x.name}><span>{x.name}</span><InstrumentTag value={x.instrument}/></span>{x.author && <small title={x.author}>{x.author}</small>}</button>)}
               </section>;
-            })}</div></div></section>
+            })}</div></div></>}</section>
         </DirectoryFrame>
       )}
+      {actionDialog && !paused && <ActionDialog request={actionDialog} close={()=>setActionDialog(null)} accept={acceptAction}/>}
     </div>
   );
 }
@@ -2431,7 +2852,7 @@ const quickSplits = [
   ["병합만",-1,7,"M4 16h36q4 0 4-4V4",44,4,4,16],
 ];
 
-function RoutePanel({route,state,open,paused,commit,assign,setPoints}){
+function RoutePanel({route,state,open,toggle,paused,commit,assign,setPoints}){
   const meterFrame = useMeterFrame();
   const {part,row}=route, params=state.lanes[row].controls?.[part] || [];
   const outputLevels=part==="output"?outputReadings(state.lanes[row].output,meterFrame):[];
@@ -2458,6 +2879,7 @@ function RoutePanel({route,state,open,paused,commit,assign,setPoints}){
         })}
       </div>}
       {gate && <button disabled={paused} aria-label="Input gate" aria-pressed={current(gate)<.5} onClick={()=>commit(gate,v=>v<.5?1:0)}>⏻</button>}
+      {toggle}
     </div>
     <div className="params">{params.filter(p=>p!==gate).map(p=><React.Fragment key={p.index+"-"+state.scene}>
       {part==="input" && p.name==="INPUT GAIN" && gate && current(gate)<.5 && <GateMeter value={meterFrame.gates?.[row]}/>}

@@ -73,10 +73,14 @@ def utility_request(editor, action, data):
 
 def send_looper_cc(channel, cc, value=127):
     """Send a single transport press to the Quad Cortex USB MIDI output."""
+    looper_midi_output((0xb0 + channel - 1, cc, value))
+
+
+def looper_midi_output(message=None):
+    """Open the QC MIDI port; send only when a transport message is supplied."""
     import os
     import sys
     from pathlib import Path
-    status = 0xb0 + channel - 1
     if sys.platform == "linux":
         from pyquadcortex.hid_ids import VENDOR_ID, PRODUCT_ID
         ports = []
@@ -91,7 +95,7 @@ def send_looper_cc(channel, cc, value=127):
         if len(ports) == 1:
             fd = os.open(ports[0], os.O_WRONLY | os.O_NONBLOCK)
             try:
-                if os.write(fd, bytes((status, cc, value))) != 3:
+                if message is not None and os.write(fd, bytes(message)) != 3:
                     raise OSError("Incomplete MIDI message")
             finally:
                 os.close(fd)
@@ -114,7 +118,7 @@ def send_looper_cc(channel, cc, value=127):
             if midi.midiOutOpen(c.byref(handle), ports[0], 0, 0, 0):
                 raise ValueError("Quad Cortex MIDI output is busy")
             try:
-                if midi.midiOutShortMsg(handle, status | cc << 8 | value << 16):
+                if message is not None and midi.midiOutShortMsg(handle, int.from_bytes(bytes(message),"little")):
                     raise ValueError("Quad Cortex MIDI output failed")
             finally:
                 midi.midiOutClose(handle)
