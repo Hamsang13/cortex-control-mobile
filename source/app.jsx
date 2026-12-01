@@ -53,7 +53,9 @@ function family(name = "") {
 }
 import pluginNames from "./plugin-names.json";
 const gridPluginLabels = {1:"NAM",3:"PLI",4:"PAR",5:"NOL",9:"WON",10:"GOJ",11:"SLO",12:"HEN",13:"PET",15:"RAB",20:"MIS",21:"MAY"};
-function Icon({ category, name = "", plugin, rail = false, selected = false }) {
+const captureIconByDevice = {1:"amp", 2:"amp", 3:"amp", 5:"capturePedal", 6:"capturePedal", 7:"compressor", 8:"capturePedal"};
+const capturePedalIcon = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect x="3" y="3" width="42" height="42" rx="9" fill="#101010" stroke="#aaa"/><g fill="none" stroke="#ddd" stroke-width="1.5"><rect x="16" y="10" width="16" height="28" rx="2"/><circle cx="20" cy="15" r="1.5"/><circle cx="28" cy="15" r="1.5"/><path d="M18 23h12v10H18z"/></g></svg>');
+function Icon({ category, name = "", plugin, captureDevice, rail = false, selected = false }) {
   const map = {
     plugins: "plugin",
     "neural capture": "capture",
@@ -70,9 +72,9 @@ function Icon({ category, name = "", plugin, rail = false, selected = false }) {
       : /bit[ -]?crush/i.test(name)
         ? "bitcrusher"
         : null;
-  const key = special || map[cat] || cat;
+  const key = captureIconByDevice[captureDevice] || special || map[cat] || cat;
   const source =
-    icons[key + (rail ? "Rail" : plugin ? "Plugin" : "")] ||
+    (key === "capturePedal" && capturePedalIcon) || icons[key + (rail ? "Rail" : plugin ? "Plugin" : "")] ||
     icons[key] ||
     icons.utility;
   const iconSource = React.useMemo(() => {
@@ -743,7 +745,7 @@ function CaptureBrowser({ t, captures, layout, error, retry, render }) {
         (m) =>
           (!allowed || allowed.has(m.capture)) &&
           (!type || m.device === +type) &&
-          (!version || m.version === +version) &&
+          (!version || String(m.version) === String(version)) &&
           (!needle ||
             [m.name, m.author].some((t) => t?.toLowerCase().includes(needle))),
       )
@@ -1413,7 +1415,7 @@ function App() {
     catch(error){T(error.message);}
   }
   useEffect(()=>{
-    if(!gig || !liveState?.usbSession){setGigMode(null);return;}
+    if(!liveState){setGigMode(null);return;}
     if(liveState.gigState)return;
     let stopped=false,timer;
     async function read(){
@@ -1425,7 +1427,17 @@ function App() {
     }
     read();
     return ()=>{stopped=true;clearTimeout(timer)};
-  },[gig,liveState?.usbSession,!!liveState?.gigState]);
+  },[!!liveState,liveState?.usbSession,!!liveState?.gigState]);
+  function modeButton(className){
+    const label=gigRows[gigMode] ? [...new Set(gigRows[gigMode])].join(" / ") : "—";
+    return <button className={className} disabled={gigMode==null || !liveState || performanceLocked}
+      aria-label={"Switch footswitch mode · "+label} onClick={async()=>{
+        try {
+          const result=await api("gig-cycle",{mode:gigMode,usbSession:s.usbSession});
+          if(latest.current?.usbSession===s.usbSession)setGigMode(result.mode);
+        } catch(error){T(error.message);}
+      }}>{label}</button>;
+  }
   async function showGig(shown){
     try{await api("gig-visible",{shown,usbSession:liveState?.usbSession});H(shown);}
     catch(error){T(error.message);}
@@ -2282,6 +2294,7 @@ function App() {
   const plugins = [
     ...new Set(lib.models.map((m) => m.plugin).filter(Boolean)),
   ].sort((a, b) => (pluginNames[a] || a).localeCompare(pluginNames[b] || b));
+  const captureDevices = React.useMemo(()=>new Map((captures || []).map(m=>[m.capture,m.device])),[captures]);
   const items = React.useMemo(() => {
     let entries =
       category === "Neural Capture"
@@ -2523,6 +2536,7 @@ function App() {
             <button onClick={()=>run("audition-cancel")}>Cancel · Esc</button><button onClick={()=>run("audition-accept")}>Accept · Enter</button></div>}
           {canPaste && picked?.col!=null && !at(picked.row,picked.col) && !paused && !performanceLocked && <button onClick={()=>paste(picked.row,picked.col)}>Paste Virtual Device</button>}
           <div className="bar">
+            {modeButton("grid-mode")}
             <button
               disabled={!s || busy}
               aria-label="이전 프리셋"
@@ -2602,6 +2616,7 @@ function App() {
                                     style={{"--load":Math.max(0,Math.min(100,cpu.columns[row][col]))+"%","--fill":style(b.category)[2]}}/>}
                                   <Icon
                                     selected={selected}
+                                    captureDevice={b.capture ? captureDevices.get(b.capture) : undefined}
                                     category={b.category}
                                     name={b.name}
                                     plugin={plugin}
@@ -2709,10 +2724,7 @@ function App() {
                 <section className="gig-panel" aria-label="Gig view">
                   <div className="gig-side">
                     <div>Gig view <button aria-label="Modes configuration" disabled={!liveState} onClick={openModeConfig}>⋮</button></div>
-                    <button className="gig-mode" disabled={gigMode==null || !liveState} onClick={async()=>{
-                      try{const r=await api("gig-cycle",{mode:gigMode,usbSession:s.usbSession});setGigMode(r.mode);}
-                      catch(error){T(error.message);}
-                    }}>{gigRows[gigMode] ? [...new Set(gigRows[gigMode])].join(" / ") : "—"}</button>
+                    {modeButton("gig-mode")}
                     <button
                       disabled={!active && !route}
                       aria-pressed={paramsOpen}
@@ -2733,7 +2745,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.4</span>
+        <span className="foot-version">Cortec Remote v0.11.5</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());

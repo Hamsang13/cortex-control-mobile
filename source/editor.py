@@ -15,6 +15,36 @@ def capture_model(version):
     return 14001 if str(version) == "2" else 14000
 
 
+def place_capture(q, row, col, entry, model, identity):
+    from pyquadcortex.client import pa
+
+    q.set_capture(row, col, entry, model=model)
+    preset = q.read_current_preset()
+    if str(preset.hash) != identity:
+        raise ValueError("Preset changed during capture placement")
+    block = preset.chains[row].models[col]
+    index = q.CAPTURE_FILE_NAME_PARAM
+    reference = entry.key + entry.name
+    if block.hash != model or index >= len(block.params):
+        raise ValueError("Capture block changed during placement")
+    values = block.params[index].param_values
+    if not values or values[0].string_value != reference:
+        raise ValueError("Device did not confirm the selected capture")
+
+    # Reapply the initialized model and its reference together, as observed
+    # on the hardware. A standalone file_name edit can leave a warning block.
+    msg = pa.GridMessage(action=pa.MessageAction.UPDATE)
+    target = msg.preset.chains.add(row=row).models.add()
+    target.CopyFrom(block)
+    target.column = col
+    for position, parameter in enumerate(target.params):
+        parameter.index = position
+    def accepted(reply):
+        return any(chain.row == row and any(b.column == col and b.hash == model
+                   for b in chain.models) for chain in reply.preset.chains)
+    q._t.await_broadcast(pa.GridMessage, lambda: q._t.send(msg), timeout=3, match=accepted)
+
+
 def revision(state):
     raw = json.dumps(state, sort_keys=True, allow_nan=False).encode()
     return hashlib.sha256(raw).hexdigest()[:24]
@@ -1271,6 +1301,8 @@ class Editor:
             model = q.catalog.get(d["model"])
             if not model or model.hidden or model.internal or model.category_hidden:
                 raise ValueError("Unknown model")
+            if model.id in (14000, 14001) and not d.get("capture"):
+                raise ValueError("Select a capture from the device library.")
             if d.get("capture"):
                 if not self.capture_entries:
                     self.captures()
@@ -1278,7 +1310,7 @@ class Editor:
                 if not entry or model.id not in (14000, 14001):
                     raise ValueError("Capture library changed")
                 d["model"] = capture_model(entry.version)
-                q.set_capture(row, col, entry, model=d["model"])
+                place_capture(q, row, col, entry, d["model"], state["identity"])
             else:
                 q.set_block(row, col, model)
             return
