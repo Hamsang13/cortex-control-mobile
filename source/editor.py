@@ -917,11 +917,12 @@ class Editor:
                 raise ValueError("Unsaved changes")
             self.clear_edit_history()
             path = api.Setlist.FACTORY if folder==str(api.Setlist.FACTORY).rstrip("/") else folder
-            if empty:
-                # The device names a blank grid independently of its directory label.
-                # Wait for the reply correlated to this exact slot recall.
-                return self.snapshot(q.read_preset(path, slot))
-            q.recall_preset(path, slot)
+            # Use the reply correlated with this recall. An immediate grid read
+            # can still return the previous preset while the hardware switches.
+            result = self.snapshot(q.read_preset(path, slot))
+            if not empty and result["name"] != d["name"]:
+                raise ValueError("요청한 프리셋과 본체 응답이 다릅니다.")
+            return result
         else:
             try:
                 before_frames = self.read_history_frames()
@@ -942,8 +943,6 @@ class Editor:
                 raise ValueError("편집 기록이 변경되어 현재 프리셋 상태를 다시 읽었습니다.")
             self.edit_history["redo" if action=="undo" else "undo"].append(stack.pop())
             self.history_frames = self.read_history_frames()
-        if action == "recall" and result["name"] != d["name"]:
-            raise ValueError("요청한 프리셋과 본체 응답이 다릅니다.")
         if action in (
             "scene-style", "scene-transfer", "expression", "expression-bypass", "stomp", "momentary",
             "place",

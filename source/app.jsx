@@ -1623,7 +1623,15 @@ function App() {
     let current=true;
     setFolders([]);Q([]);setDirectoryError("");
     const directory = readPresets().catch(error => {if(current)setDirectoryError(error.message)});
-    Promise.allSettled([directory, readCaptures(), pendingLibrary.current]).then(()=>{
+    const request = presetRequest.current;
+    const firstFolder = api("directory-index",{early:true}).then(data=>{
+      if (!current || presetRequest.current !== request) return;
+      const mine = data.folders.filter(f=>f.name==="My Presets")
+        .map(f=>({...f,entries:(data.presets || []).filter(row=>row.folder===f.key)}));
+      if (!mine.length) return directory;
+      setFolders(previous=>previous.length ? previous : mine);
+    }).catch(()=>directory);
+    Promise.allSettled([Promise.race([directory,firstFolder]), readCaptures(), pendingLibrary.current]).then(()=>{
       if(current)setInitialLoading(false);
     });
     return () => {
@@ -2328,7 +2336,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => H(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.1</span>
+        <span className="foot-version">Cortec Remote v0.11.2</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
