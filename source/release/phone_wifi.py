@@ -1,6 +1,7 @@
 """Local privileged NetworkManager helper. Only the configured app UID may issue requests."""
 import hashlib
 import re
+import secrets
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,9 @@ def iw(*args):
 class Network:
     def __init__(self):
         self.phase = "recovering" if PENDING.exists() or Path("/sys/class/net", STA).exists() else "idle"
+        boot = Path("/usr/local/lib/qc-desk/hotspot.sh")
+        self.can_reset = boot.exists() and "reset-request" in boot.read_text()
+        self.reset_token = None
         self.target = ""
         self.error = ""
         self.deadline = 0
@@ -109,10 +113,27 @@ class Network:
         PENDING.unlink(missing_ok=True)
         self.phase, self.target = "idle", ""
 
+    def forget_external(self):
+        for name in nm("-g", "NAME", "con", "show").splitlines():
+            if re.fullmatch(r"cortex-phone-(?:a|b|[0-9]+)", name):
+                nm("con", "delete", "id", name)
+        for path in (SAVED, SAVED.with_name("auto-wifi")):
+            path.unlink(missing_ok=True)
+        if Path("/sys/class/net", STA).exists():
+            iw("dev", STA, "del")
+        if UPLINK in nm("-g", "NAME", "con", "show").splitlines():
+            nm("con", "delete", "id", UPLINK)
+        SHARED.unlink(missing_ok=True)
+        self.phase, self.target, self.error = "idle", "", ""
+        # Keep the serving AP on its current channel while clients are attached.
+
     def tick(self):
         if time.monotonic() < self.deadline:
             return
         self.deadline = time.monotonic() + 3
+        if self.phase == "resetting":
+            subprocess.run(["systemctl", "reboot", "--no-block"], check=True)
+            return
         if self.check_legacy:
             if nm("-g", "GENERAL.CONNECTION", "device", "show", "wlan0").startswith("cortex-phone-"):
                 self.phase = "recovering"
@@ -128,6 +149,9 @@ class Network:
             original = LAST_AP.read_text().strip()
             current = iw("dev", "wlan0", "info")
             if not re.search(r"\bchannel " + channel + r"\s", current):
+                if CHANNEL_AP in nm("-g","NAME","con","show").splitlines():
+                    nm("con","up","uuid",original,"ifname","wlan0")
+                    nm("con","delete","id",CHANNEL_AP)
                 nm("con", "clone", "--temporary", "uuid", original, CHANNEL_AP)
                 nm("con", "mod", "--temporary", CHANNEL_AP, "connection.autoconnect", "no",
                    "wifi.band", "bg", "wifi.channel", channel)
@@ -141,12 +165,29 @@ class Network:
                 self.phase, self.error = "recovering", "lost"
 
     def status(self):
-        return dict(version=4, phase=self.phase, ssid=self.target, errorCode=self.error,
+        return dict(version=5, canReset=self.can_reset, phase=self.phase, ssid=self.target, errorCode=self.error,
                     host=socket.gethostname()+".local")
 
     def request(self, data):
         action = data.get("action")
         if action == "status":
+            return self.status()
+        if action in ("forget-external","prepare-full","reset-full","reset-network"):
+            if not self.can_reset or self.phase not in ("idle","connected"):
+                raise ValueError("Network is busy")
+            if action == "forget-external":
+                self.forget_external()
+                return self.status()
+            if action == "prepare-full":
+                token = secrets.token_urlsafe(24)
+                self.reset_token = (token, time.monotonic()+120)
+                return dict(token=token)
+            if action == "reset-full":
+                pending, self.reset_token = self.reset_token, None
+                if not pending or time.monotonic()>pending[1] or pending[0]!=data.get("token"):
+                    raise ValueError("Confirm reset again")
+            SAVED.with_name("reset-request").write_text("full" if action=="reset-full" else "network")
+            self.phase, self.deadline = "resetting", time.monotonic()+2
             return self.status()
         if action == "scan" and self.phase == "idle":
             return dict(ssids=list(self.scan()))
@@ -154,7 +195,8 @@ class Network:
             current = nm("-g", "GENERAL.CON-UUID", "device", "show", "wlan0")
             if nm("-g", "802-11-wireless.mode", "con", "show", "uuid", current) != "ap":
                 raise ValueError("Hotspot required")
-            LAST_AP.write_text(str(uuid.UUID(current)))
+            if nm("-g","GENERAL.CONNECTION","dev","show","wlan0") != CHANNEL_AP:
+                LAST_AP.write_text(str(uuid.UUID(current)))
             PENDING.touch()
             self.phase = "recovering"
             profile(data.get("ssid"), data.get("password"))

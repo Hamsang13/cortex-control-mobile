@@ -22,7 +22,7 @@ export default function BluetoothRemote({children}) {
     {supported ? <form onSubmit={connect}><label>리모트 접속 키
       <input type="password" autoComplete="off" required disabled={busy} value={key} onChange={e=>setKey(e.target.value)}/>
     </label><button disabled={busy || !key}>리모트 디바이스 연결</button></form>
-    : <p>{window.isSecureContext?"iPad에서는 Bluefy로 이 주소를 여세요.":"Bluetooth 연결에는 신뢰된 HTTPS 주소가 필요합니다."}</p>}
+    : <p>{window.isSecureContext?"이 브라우저에서는 Bluetooth 연결을 사용할 수 없습니다. Wi-Fi로 접속하거나 Web Bluetooth 지원 브라우저를 사용하세요.":"Bluetooth 연결에는 신뢰된 HTTPS 주소가 필요합니다."}</p>}
     <p role="status">{message}</p><p>Wi-Fi로 돌아가려면 리모트 디바이스 네트워크에서 기존 리모트 즐겨찾기를 여세요.</p>
   </main>;
 }

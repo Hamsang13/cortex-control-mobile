@@ -2,7 +2,7 @@ import {ModelPhotoCredits} from "./ModelPhoto";
 import {useQueuedSettings} from "./useQueuedSettings";
 import SaveIcon from "./SaveIcon";
 import {remoteFeatures} from "./remoteFeatures";
-import ConnectionChoice,{BrowserSettings} from "./ConnectionChoice";
+import ConnectionChoice,{BrowserSettings,ResetControls} from "./ConnectionChoice";
 import {bluetoothMode} from "./bleTransport";
 import OfflineUpdate from "./OfflineUpdate";
 import {watchPiRestart} from "./piReconnect";
@@ -41,7 +41,7 @@ const pageHelp = {
   "Swap Tempo and Tuner Access": ["템포와 튜너를 여는 풋스위치 조작을 서로 바꿉니다.", "Swap the footswitch actions that open Tempo and Tuner."],
   "Dynamic Latency Compensation": ["병렬 신호 경로 사이의 처리 지연 차이를 본체가 보정하도록 설정합니다.", "Enable compensation for processing delays between parallel signal paths."],
   "MIDI Settings": ["MIDI 채널과 클록 송수신, MIDI Thru, USB MIDI 및 중복 프로그램 변경 메시지 처리를 설정합니다.", "Configure the MIDI channel, clock input and output, MIDI Thru, USB MIDI and duplicate program changes."],
-  "연결 방식": ["iPad에서 리모트 디바이스에 연결할 방법을 선택합니다. 외부 Wi-Fi도 여기에서 설정합니다.", "Choose how the iPad connects to the remote device, or join an external Wi-Fi network."],
+  "연결 방식": ["이 브라우저에서 리모트 디바이스에 연결할 방법을 선택합니다. 외부 Wi-Fi도 여기에서 설정합니다.", "Choose how this browser connects to the remote device, or join an external Wi-Fi network."],
   "리모트 디바이스": ["리모트 디바이스의 핫스팟 이름과 비밀번호, 접속 주소와 키를 바꾸거나 앱을 업데이트합니다.", "Change the remote device’s hotspot credentials, access URL and key, or update the app."],
   Language: ["최초 설정과 설정 메뉴, 연결 및 로딩 안내에 사용할 언어를 선택합니다.", "Choose the language for setup, settings, and connection and loading messages."],
 };
@@ -139,7 +139,7 @@ export default function DeviceSettings({api,online,close,network,onNetwork,setti
       <div className="settings-body"><div className="settings-list">{pages.map(name=>
         <button key={name} aria-pressed={page===name} onClick={()=>setPage(name)}>{t(name)}</button>)}</div>
         <section className={page==="리모트 디바이스" ? "pi-settings-page" : undefined}><SettingsHeading key={page} {...{page,pages,setPage,t,language}}/>
-          {page==="리모트 추가 기능"?remoteFeatures.map(([id,ko,en])=><label key={id} className="setting-field"><span>{language==="ko"?ko:en}</span><input type="checkbox" role="switch" checked={features[id]} disabled={id==="modelPhoto" && !features.modelHint} onChange={e=>changeFeature(id,e.target.checked)}/></label>):page==="Language"?<label className="setting-field">{t("Language")}<select value={language} onChange={e=>changeLanguage(e.target.value)}><option value="en">English</option><option value="ko">한국어</option></select></label>:page==="연결 방식"?<ConnectionChoice t={t} language={language} api={api} pi={pi} network={network} onNetwork={onNetwork}/>: page==="리모트 디바이스"?pi?.available?<><BrowserSettings api={api} language={language}/><PiForm t={t} language={language} initial={pi} api={api}/><OfflineUpdate t={t} api={api}/></>:piError?<p role="alert">{t("리모트 디바이스 설정을 읽을 수 없습니다. 리모트 디바이스에서 실행 중인 Cortex Remote에 접속하세요.")} <button onClick={()=>setPiRetry(v=>v+1)}>{t("다시 읽기")}</button></p>:pi?<p>{t("핫스팟 이름·비밀번호와 리모트 주소·접속 키는 리모트 디바이스에서 실행 중인 Cortex Remote에 접속하면 변경할 수 있습니다.")}</p>:<p role="status">{t("리모트 디바이스 설정을 읽는 중입니다.")}</p>:
+          {page==="리모트 추가 기능"?remoteFeatures.map(([id,ko,en])=><label key={id} className="setting-field"><span>{language==="ko"?ko:en}</span><input type="checkbox" role="switch" checked={features[id]} disabled={id==="modelPhoto" && !features.modelHint} onChange={e=>changeFeature(id,e.target.checked)}/></label>):page==="Language"?<label className="setting-field">{t("Language")}<select value={language} onChange={e=>changeLanguage(e.target.value)}><option value="en">English</option><option value="ko">한국어</option></select></label>:page==="연결 방식"?<ConnectionChoice t={t} language={language} api={api} pi={pi} network={network} onNetwork={onNetwork}/>: page==="리모트 디바이스"?pi?.available?<><BrowserSettings api={api} language={language}/><PiForm t={t} language={language} initial={pi} api={api}/><OfflineUpdate t={t} api={api}/><ResetControls api={api} pi={pi} network={network} language={language}/></>:piError?<p role="alert">{t("리모트 디바이스 설정을 읽을 수 없습니다. 리모트 디바이스에서 실행 중인 Cortex Remote에 접속하세요.")} <button onClick={()=>setPiRetry(v=>v+1)}>{t("다시 읽기")}</button></p>:pi?<p>{t("핫스팟 이름·비밀번호와 리모트 주소·접속 키는 리모트 디바이스에서 실행 중인 Cortex Remote에 접속하면 변경할 수 있습니다.")}</p>:<p role="status">{t("리모트 디바이스 설정을 읽는 중입니다.")}</p>:
             !online?<p>{t("Quad Cortex를 USB로 연결하세요.")}</p>:values?
             groups.find(([name])=>name===page)[1].map(item=><Setting t={t} key={item[0]} item={item} value={edits.draft[item[0]]??values[item[0]]} save={save}/>):
             !error&&<p role="status">{t("본체 설정 읽는 중…")}</p>}

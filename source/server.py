@@ -856,7 +856,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("잘못된 요청입니다.")
             action = self.path.removeprefix("/api/")
             started = perf_counter()
-            if action.startswith("browser-"):
+            if action == "device-reset":
+                if not direct or not PI_CONFIG:
+                    return self.send(403,b'{"reason":"hotspot-access"}',"application/json")
+                from pi_settings import external_wifi
+                if data.get("action") not in ("prepare-full","reset-full","reset-network","forget-external"):
+                    raise ValueError("Unknown reset action")
+                result = external_wifi(PI_CONFIG,data,allow_reset=True)
+            elif action.startswith("browser-"):
                 if action != "browser-status" and not (direct and same_origin and BROWSERS):
                     return self.send(403, b'{"reason":"hotspot-access"}', "application/json")
                 if action == "browser-register" and not current:
@@ -897,7 +904,7 @@ if __name__ == "__main__":
     except OSError:
         ips = {"127.0.0.1"}
     for ip in sorted(ips):
-        print(f"http://{ip}:{PORT}/" + ("" if PI_CONFIG else f"#{TOKEN}"), flush=True)
+        print(f"http://{ip}:{PORT}/" + ("" if PI_CONFIG or os.getenv("QC_WEB_KEY") else f"#{TOKEN}"), flush=True)
     if not DEMO and not browse_only:
         USB.submit(preload_preset)
     if sys.platform == "linux" and PI_CONFIG and not DEMO:

@@ -1,4 +1,5 @@
 """One-time local hotspot enrollment; run as the service account."""
+import json
 import html
 import secrets
 import sys
@@ -104,7 +105,12 @@ class Setup(BaseHTTPRequestHandler):
                 raise ValueError("설치용 Wi-Fi와 다른 이름을 입력하세요.")
             cfg["language"] = "ko" if values.get("language") == ["ko"] else "en"
             cfg.update(key=secrets.token_urlsafe(18), url=URL, revision=secrets.token_hex(8))
+            saved = self.server.config.with_name(".network-recovery.json")
+            if saved.exists():
+                previous = json.loads(saved.read_text())
+                cfg = dict(previous, ssid=cfg["ssid"], wifi=cfg["wifi"], url=URL, revision=cfg["revision"])
             write_config(self.server.config, cfg)
+            saved.unlink(missing_ok=True)
         except (KeyError, ValueError):
             return self.page(label("Check the Wi-Fi name and password, then go back and retry.", "Wi-Fi 이름과 비밀번호를 확인하고 뒤로 가서 다시 시도하세요."),400)
         ssid = cfg["ssid"]

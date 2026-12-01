@@ -78,7 +78,7 @@ with socket.socket(socket.AF_UNIX) as s:
           "--dhcp-range=192.168.43.20,192.168.43.50,1h","--pid-file=/tmp/qa-dns.pid",
           "--dhcp-leasefile=/tmp/qa-phone.leases")
     wait(lambda:"QA-Phone" in call("scan").get("ssids", []))
-    assert call("status")["version"] == 4
+    assert call("status")["version"] == 5 and call("status")["canReset"]
     assert call("share",ssid="QA-Phone",password="testphone123")["phase"]=="scheduled"
     wait(lambda:call("status")["phase"]=="connected")
     assert "ssid Cortex-QA" in subprocess.check_output(["iw","dev","wlan0","info"],text=True)

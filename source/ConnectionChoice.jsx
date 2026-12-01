@@ -95,7 +95,7 @@ export function BrowserSettings({api,language}) {
     <p><a href={state.url+"/"}>{state.url}/</a> <button onClick={copy}>{ko?"주소 복사":"Copy address"}</button></p>
     {state.current && <p>{ko?"이 브라우저는 등록되어 있습니다.":"This browser is remembered."}</p>}
     {state.direct && here && !state.current && <form onSubmit={e=>{e.preventDefault();change("browser-register",{name})}}>
-      <label className="setting-field">{ko?"브라우저 이름":"Browser name"}<input value={name} required maxLength={64} placeholder="iPad" onChange={e=>setName(e.target.value)}/></label>
+      <label className="setting-field">{ko?"브라우저 이름":"Browser name"}<input value={name} required maxLength={64} placeholder={ko?"이 브라우저":"This browser"} onChange={e=>setName(e.target.value)}/></label>
       <button disabled={!name.trim()}>{ko?"이 브라우저 기억하기":"Remember this browser"}</button>
     </form>}
     {(!state.direct || !here) && <p>{ko?"등록하거나 해제하려면 개인 Wi-Fi에 연결한 뒤 위 고정 주소를 여세요.":"To register or remove a browser, join the device Wi-Fi and open the address above."}</p>}
@@ -103,6 +103,43 @@ export function BrowserSettings({api,language}) {
     {note && <p role="status">{note}</p>}
     {here && <DisplayControls language={language}/>}
   </section>;
+}
+
+export function ResetControls({api,pi,network,language,external=false}){
+  const ko=language==="ko", dialog=React.useRef(null);
+  const [kind,setKind]=useState(""),[token,setToken]=useState(""),[note,setNote]=useState(""),[busy,setBusy]=useState(false);
+  if(bluetoothMode || !network?.canReset)return null;
+  const text=(a,b)=>ko?a:b;
+  const labels={"forget-external":text("외부 Wi-Fi 지우기","Forget external Wi-Fi"),"reset-network":text("핫스팟 초기화","Reset hotspot"),"reset-full":text("디바이스 전체 초기화","Reset remote device")};
+  function open(action){setKind(action);setToken("");setNote("");dialog.current.showModal()}
+  async function submit(){
+    setBusy(true);setNote("");
+    try{
+      if(kind==="reset-full" && !token){
+        const result=await api("device-reset",{action:"prepare-full"});
+        setToken(result.token);
+      }else{
+        await api("device-reset",{action:kind,token});
+        dialog.current.close();
+        setNote(kind==="forget-external"?text("외부 Wi-Fi를 지웠습니다.","External Wi-Fi removed."):text("재부팅 후 Cortex-Remote-Setup에 연결하세요.","After restart, join Cortex-Remote-Setup."));
+      }
+    }catch(e){setNote(e.message)}finally{setBusy(false)}
+  }
+  return <section className="pi-update">{!external && <h3>{text("초기화","Reset")}</h3>}
+    {(external?["forget-external"]:["reset-network","reset-full"]).map(id=><button key={id} onClick={()=>open(id)}>{labels[id]}</button>)}
+    <dialog ref={dialog} className="preset-name-editor action-dialog" onCancel={e=>{if(busy)e.preventDefault()}}>
+      <h3>{labels[kind]}</h3>
+      {kind==="forget-external"?<p>{text("인터넷 공유를 끄고 외부망 정보를 삭제합니다. 개인 핫스팟은 유지됩니다.","Turn off sharing and remove external networks. Your device hotspot stays active.")}</p>:<>
+        {kind==="reset-full" && !token?<p>{text("접속 키, 브라우저 등록, Wi-Fi 정보, 디바이스 설정과 캐시가 삭제됩니다. 앱 버전과 Quad Cortex 프리셋은 유지됩니다.","Remove access keys, remembered browsers, Wi-Fi, device preferences and caches. Keep the installed app and Quad Cortex presets.")}</p>:
+        <><strong>{pi?.ssid} · {network.host}</strong><p>{text("재부팅 후 아래 Wi-Fi에 연결해 설정하세요.","After restart, join this setup network.")}</p><p>Cortex-Remote-Setup · {text("암호","Password")}: CortexSetup1</p></>}
+      </>}
+      <p role="status">{note}</p>
+      <button disabled={busy} onClick={()=>dialog.current.close()}>{text("취소","Cancel")}</button>
+      {token && <button disabled={busy} onClick={()=>setToken("")}>{text("뒤로","Back")}</button>}
+      <button disabled={busy} onClick={submit}>{kind==="reset-full"&&!token?text("계속","Continue"):labels[kind]}</button>
+    </dialog>
+    {!dialog.current?.open && note && <p role="status">{note}</p>}
+  </section>
 }
 
 const defaultBluetoothUrl = "https://cortexRemote.hamsang";
@@ -196,7 +233,8 @@ export default function ConnectionChoice({api,pi,network,onNetwork,t,language}){
             else setEditing(true);
           }}>{shared || editing?"On":"Off"}</button></label>
         {editing && !shared && !changing && <ExternalWifiForm api={api} t={t} busy={busy} ownSsid={pi?.ssid} join={(ssid,password)=>act("share",ssid,password)}/>}
-        {editing && <p>{ko?"채널이 바뀌면 핫스팟이 잠시 재연결될 수 있습니다. iPad는 같은 Wi-Fi에 두세요.":"A channel change may briefly reconnect the hotspot. Keep your iPad on the same Wi-Fi."}</p>}
+        {editing && <p>{ko?"채널이 바뀌면 핫스팟이 잠시 재연결될 수 있습니다. 현재 기기는 같은 Wi-Fi에 두세요.":"A channel change may briefly reconnect the hotspot. Keep this device on the same Wi-Fi."}</p>}
+        <ResetControls api={api} pi={pi} network={network} language={language} external/>
         {connected && <div className="setting-field"><span>{t("외부 Wi-Fi")}</span><strong>{network.ssid}</strong></div>}
         {changing && <p role="status">{t("리모트 디바이스가 Wi-Fi를 전환하고 있습니다.")}</p>}
         {network.errorCode && !changing && <p role="status">{ko?"외부 Wi-Fi 연결이 끊겼거나 연결할 수 없습니다. 핫스팟에서 다시 시도하세요.":"External Wi-Fi is unavailable. Retry from the device hotspot."}</p>}

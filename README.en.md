@@ -8,7 +8,7 @@ Cortex Remote is an unofficial browser editor for Neural DSP Quad Cortex presets
 
 You need a **Pi Zero 2 W/WH**, an 8 GB or larger microSD card, a card reader, a reliable 5 V supply, a USB OTG adapter and a USB data cable.
 
-1. Download the `.img.xz` from the [v0.11.0 preview release](https://github.com/Hamsang13/cortex-control-mobile/releases/tag/v0.11.0). On macOS or Windows, choose **Use custom** in Raspberry Pi Imager and skip OS customization. **Writing the image erases the selected card.** Outside Korea, set your country code in `cortex-country.txt` on the boot partition before first boot.
+1. Download the `.img.xz` from the [v0.11.1 preview release](https://github.com/Hamsang13/cortex-control-mobile/releases/tag/v0.11.1). On macOS or Windows, choose **Use custom** in Raspberry Pi Imager and skip OS customization. **Writing the image erases the selected card.** Outside Korea, set your country code in `cortex-country.txt` on the boot partition before first boot.
 2. Power the Pi through **PWR IN**. Power on the Quad Cortex and connect its USB-B port to the Pi port marked **USB**.
 3. Join **Cortex-Remote-Setup** from your phone, tablet or computer using **CortexSetup1**. If setup does not open automatically, visit `http://10.42.0.1:8765/`.
 4. Save your private hotspot name and password, then join the new network. Tap **Open Cortex Remote** and bookmark the address. First boot and local control work without internet access or SSH.
@@ -17,11 +17,13 @@ You need a **Pi Zero 2 W/WH**, an 8 GB or larger microSD card, a card reader, a 
 
 - **Play and edit** — Load a preset in Directory and use A–H to select a scene. Tap a block in Grid to edit its parameters. An asterisk beside the preset name marks unsaved changes. Tap the disk button to save to the current slot.
 - **Share internet** — Under Settings → Connection method → Device hotspot, enable internet sharing and select an external 2.4 GHz WPA2 network. Keep your browser device on the remote hotspot. A channel change can briefly reconnect it. Sharing is off after reboot.
-- **Update** — Open the remote device settings to check for an online update or apply a previously downloaded signed update ZIP. Settings and caches are preserved. Older images need a [one-time network service update](source/release/README.md#인터넷-공유) to enable internet sharing.
+- **Update** — Open the remote device settings to check for an online update or apply a previously downloaded signed update ZIP. Settings and caches are preserved. Existing images need a [one-time network service update](source/release/README.md#인터넷-공유) to enable sharing and reset controls.
+
+On the private Pi hotspot, **Forget external Wi-Fi** removes saved upstream networks while keeping the hotspot. Under device settings, reset the hotspot or use the two-step full reset to erase device settings, keys, browser registrations and caches. The installed app and Quad Cortex presets are preserved. For a forgotten password, power down, create an empty `reset-network.txt` on the SD boot partition, and boot again. Join `Cortex-Remote-Setup` with `CortexSetup1`.
 
 ## Generic Linux host
 
-The installer is pending publication. It targets **64-bit Debian-family Linux on ARM64 or x86-64** and requires apt, sudo, systemd, udev, a USB host port and kernel hidraw support. Looper transport also requires ALSA raw MIDI and MIDI over USB on the Quad Cortex. The browser must be able to reach TCP port 8765 on the host. Ethernet is fine for the host.
+The [installer](source/install-linux.sh) targets **64-bit Debian-family Linux on ARM64 or x86-64** and requires apt, sudo, systemd, udev, a USB host port and kernel hidraw support. Looper transport also requires ALSA raw MIDI and MIDI over USB on the Quad Cortex. The browser must be able to reach TCP port 8765 on the host. Ethernet is fine for the host.
 
 From a source revision containing the installer, run `sudo bash source/install-linux.sh` with internet access. Read the key with `sudo cat /etc/cortex-remote-linux.env`, then open `http://<host-IP>:8765/#<key>` on the same LAN. Networking is managed by the host OS.
 

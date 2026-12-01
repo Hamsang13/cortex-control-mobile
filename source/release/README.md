@@ -9,8 +9,8 @@
 ```sh
 npm --prefix source ci
 npm --prefix source run build
-mkdir -p dist/v0.11.0
-python3 source/release/package.py /secure/cortex-update-ed25519.pem dist/v0.11.0/cortex-remote-v0.11.0-update.zip
+mkdir -p dist/v0.11.1
+python3 source/release/package.py /secure/cortex-update-ed25519.pem dist/v0.11.1/cortex-remote-v0.11.1-update.zip
 ```
 
 공식 ZIP에는 `source/release/update-public.pem`에 대응하는 **오프라인 Ed25519 개인 키**가 필요합니다. 개인 키는 저장소·SD·ZIP·GitHub 릴리스에 넣지 마세요. 최초로 독립 배포판을 만들 때만 별도 키 쌍을 생성하고 **자신의 이미지에 들어갈** 공개 키를 바꿉니다. 공개 키가 다른 이미지는 해당 ZIP을 거부합니다.
@@ -29,7 +29,7 @@ Linux 또는 Docker Desktop의 Linux 컨테이너 엔진을 사용합니다. x86
 
 ```sh
 docker run --rm --privileged -e TEST_BOOT=1 \
-  -v "$PWD/source:/src:ro" -v "$PWD/dist/v0.11.0:/out" debian:trixie-slim \
+  -v "$PWD/source:/src:ro" -v "$PWD/dist/v0.11.1:/out" debian:trixie-slim \
   bash /src/release/build-image.sh /out
 ```
 
@@ -37,13 +37,14 @@ docker run --rm --privileged -e TEST_BOOT=1 \
 
 ## 인터넷 공유
 
-`cortex-network.service` v4는 wlan0에 개인 핫스팟을 유지하고 같은 무선 칩의 crshare0로 외부망에 연결합니다. NetworkManager의 shared IPv4 프로필이 DHCP, DNS, NAT를 제공합니다. 공유는 매번 사용자가 시작합니다. 앱 계정만 접근할 수 있는 기존 소켓에서 status, scan, share, stop-sharing 요청을 처리합니다.
+`cortex-network.service` v5는 wlan0에 개인 핫스팟을 유지하고 같은 무선 칩의 crshare0로 외부망에 연결합니다. NetworkManager의 shared IPv4 프로필이 DHCP, DNS, NAT를 제공합니다. 공유는 매번 사용자가 시작합니다. 앱 계정만 접근할 수 있는 기존 소켓에서 status, scan, share, stop-sharing 요청을 처리합니다.
 
 신규 이미지에는 iw와 서비스가 포함됩니다. 이전 이미지에서 앱 ZIP만 갱신한 경우에는 디바이스에 동일 버전의 소스를 준비하고 source 디렉터리에서 아래 명령을 한 번 실행하세요. 패키지를 설치할 때는 인터넷이 필요합니다.
 
 ```sh
 sudo apt-get install -y iw
-sudo install -m 0644 release/{phone_wifi,welcome}.py /usr/local/lib/qc-desk/
+sudo install -m 0644 release/{phone_wifi,welcome,firstboot}.py /usr/local/lib/qc-desk/
+sudo install -m 0755 release/hotspot.sh /usr/local/lib/qc-desk/
 sudo systemctl restart cortex-network cortex-welcome
 ```
 
@@ -51,8 +52,8 @@ sudo systemctl restart cortex-network cortex-welcome
 
 | 파일 | 용도 |
 | --- | --- |
-| `cortex-remote-v0.11.0-pi-zero2w-arm64.img.xz` | 새 SD 카드에 기록할 OS와 앱 |
-| `cortex-remote-v0.11.0-update.zip` | 기존 설치의 설정 화면에서 적용할 서명된 오프라인 앱 업데이트 |
+| `cortex-remote-v0.11.1-pi-zero2w-arm64.img.xz` | 새 SD 카드에 기록할 OS와 앱 |
+| `cortex-remote-v0.11.1-update.zip` | 기존 설치의 설정 화면에서 적용할 서명된 오프라인 앱 업데이트 |
 | `SHA256SUMS` | 내려받은 두 파일의 SHA-256 |
 
 이미지 기본 무선 국가 코드는 KR이며 해외 사용자는 최초 부팅 전에 bootfs의 `cortex-country.txt`를 해당 국가 코드로 변경합니다. 처음 설치하는 사용자의 단계별 안내와 구버전의 1회 이전 절차는 [프로젝트 README](../../README.md)에 있습니다. 패키지 빌드는 GitHub 게시·태그 생성·실기 설치를 수행하지 않습니다.

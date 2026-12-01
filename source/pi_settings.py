@@ -95,10 +95,10 @@ def hotspot_request(local, peer, host, origin):
     return False
 
 
-def external_wifi(config, data):
+def external_wifi(config, data, *, allow_reset=False):
     import socket
     action = data.get("action")
-    if action not in ("status", "scan", "confirm", "join", "forget", "offline", "automatic", "share", "stop-sharing"):
+    if not (allow_reset and action in ("prepare-full","reset-full","reset-network","forget-external")) and action not in ("status", "scan", "confirm", "join", "forget", "offline", "automatic", "share", "stop-sharing"):
         raise ValueError("지원하지 않는 네트워크 요청입니다.")
     if not config or not Path("/run/cortex-network/control.sock").exists():
         if action == "status":
