@@ -21,7 +21,7 @@ printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"
 chmod 755 "$root/usr/sbin/policy-rc.d"
 chroot "$root" env DEBIAN_FRONTEND=noninteractive bash -eu -c '
 apt-get update
-apt-get install -y --no-install-recommends python3-venv libhidapi-hidraw0 network-manager dnsmasq-base openssl rfkill
+apt-get install -y --no-install-recommends python3-venv libhidapi-hidraw0 network-manager iw dnsmasq-base openssl rfkill
 apt-get clean
 mkdir -p /var/lib/cortex-remote
 python3 -m venv /var/lib/cortex-remote/venv

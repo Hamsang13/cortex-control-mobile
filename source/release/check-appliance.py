@@ -77,40 +77,20 @@ with socket.socket(socket.AF_UNIX) as s:
     phone("dnsmasq","--conf-file=/dev/null","--port=0","--interface=wlan1",
           "--dhcp-range=192.168.43.20,192.168.43.50,1h","--pid-file=/tmp/qa-dns.pid",
           "--dhcp-leasefile=/tmp/qa-phone.leases")
-    assert "ssids" in call("scan")
-    assert not call("status")["autoWifi"]
-    assert call("automatic",enabled=True)["autoWifi"]
-    first=call("join",ssid="QA-Phone",password="testphone123")
-    wait(lambda:call("status")["phase"]=="trial")
-    assert "error" in call("confirm",ticket="wrong")
-    assert call("confirm",ticket=first["ticket"])=={}
-    assert call("status")["phase"]=="connected"
-    log("PASS signed app UID can switch to WPA2 hotspot and confirm")
-    phone("wpa_cli","-p","/tmp/qa-phone-ctrl","-iwlan1","disable_network","0")
-    wait(lambda:call("status")["phase"]=="idle")
-    assert "ssid Cortex-QA" in subprocess.check_output(["iw","dev","wlan0","info"],text=True)
-    phone("wpa_cli","-p","/tmp/qa-phone-ctrl","-iwlan1","enable_network","0")
+    wait(lambda:"QA-Phone" in call("scan").get("ssids", []))
+    assert call("status")["version"] == 4
+    assert call("share",ssid="QA-Phone",password="testphone123")["phase"]=="scheduled"
     wait(lambda:call("status")["phase"]=="connected")
-    assert call("status")["autoWifi"]
-    call("offline")
-    wait(lambda:call("status")["phase"]=="idle")
-    assert not call("status")["autoWifi"]
-    call("forget")
-    call("automatic",enabled=True)
-    second=call("join",ssid="QA-Phone",password="testphone123")
-    assert second["ticket"] != first["ticket"]
-    wait(lambda:call("status")["phase"]=="trial")
+    assert "ssid Cortex-QA" in subprocess.check_output(["iw","dev","wlan0","info"],text=True)
+    assert "SSID: QA-Phone" in subprocess.check_output(["iw","dev","crshare0","link"],text=True)
+    call("stop-sharing")
     wait(lambda:call("status")["phase"]=="idle")
     assert "ssid Cortex-QA" in subprocess.check_output(["iw","dev","wlan0","info"],text=True)
-    # A supervisor restart in the middle of a new attempt must cancel the trial.
-    log("PASS phone loss and unconfirmed client both restore original private AP")
-    assert "ticket" in call("join",ssid="QA-Phone",password="testphone123")
-    wait(lambda:call("status")["phase"]=="trial")
-    subprocess.run(["systemctl","restart","cortex-network"],check=True)
+    call("share",ssid="QA-Phone",password="incorrect-key")
     wait(lambda:call("status")["phase"]=="idle")
+    assert call("status")["errorCode"]
     assert "ssid Cortex-QA" in subprocess.check_output(["iw","dev","wlan0","info"],text=True)
-    assert call("forget")=={}
-    log("PASS interrupted switch recovers after service restart; remembered profile removed")
+    log("PASS concurrent hotspot and uplink, manual stop and failed join recovery")
 
 
 def main():

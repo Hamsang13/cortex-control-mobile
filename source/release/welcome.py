@@ -38,7 +38,7 @@ class Welcome(Setup):
         host = self.headers.get("Host", "").lower().removesuffix(":80")
         pref = self.preference()
         if host == PROBE:
-            if pref and pref.exists():
+            if (pref and pref.exists()) or Path("/run/cortex-network/sharing").exists():
                 data = SUCCESS.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")

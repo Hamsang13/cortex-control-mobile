@@ -1,6 +1,5 @@
 import React,{useEffect,useState} from "react";
 import {bluetoothMode} from "./bleTransport";
-import {watchPiRestart} from "./piReconnect";
 
 let installPrompt;
 window.addEventListener("beforeinstallprompt",event=>{
@@ -110,7 +109,7 @@ const defaultBluetoothUrl = "https://cortexRemote.hamsang";
 
 export const modeNames={offline:"오프라인",hotspot:"핫스팟",ble:"블루투스"};
 export function networkMode(network){
-  return ["connected","trial"].includes(network?.phase)?"hotspot":"offline";
+  return (network?.version>=4 || ["connected","trial"].includes(network?.phase))?"hotspot":"offline";
 }
 
 function ExternalWifiForm({api, busy, ownSsid, currentSsid, join, t}) {
@@ -148,30 +147,18 @@ function ExternalWifiForm({api, busy, ownSsid, currentSsid, join, t}) {
 }
 
 export default function ConnectionChoice({api,pi,network,onNetwork,t,language}){
-  const current=bluetoothMode?"ble":networkMode(network);
-  const [choice,setChoice]=useState(null);
-  const [message,setMessage]=useState(""),[busy,setBusy]=useState(false),[entry,setEntry]=useState("");
-  const mode=choice??current, phase=network?.phase;
-  const station=networkMode(network)==="hotspot";
-  const changing=["scheduled","recovering","offline-pending"].includes(phase);
+  const [mode,select]=useState(bluetoothMode?"ble":"hotspot");
+  const [editing,setEditing]=useState(false),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
+  const [entry,setEntry]=useState(bluetoothMode?"":defaultBluetoothUrl);
+  const phase=network?.phase, connected=phase==="connected", changing=["scheduled","recovering"].includes(phase);
   const endpoint=network?.host&&pi?.url ? "http://"+network.host+":"+new URL(pi.url).port : pi?.url;
-  function select(next){
-    setChoice(next);setMessage("");setEntry(next==="ble"?defaultBluetoothUrl:"");
-  }
-  async function act(action,ssid,password,enabled){
+  const ko=language==="ko", shared=connected || phase==="scheduled";
+  const label=ko?"인터넷 공유":"Internet sharing";
+  async function act(action,ssid,password){
     setBusy(true);setMessage("");
     try{
-      const result=await api("external-wifi",{action,...(action==="automatic"?{enabled}:action==="join"?{ssid,password}:action==="confirm"?{ticket:network.ticket}:{})});
-      if(action==="join"){
-        onNetwork(result);
-        setMessage(bluetoothMode?t("90초 안에 연결 유지를 누르세요."):
-          language==="en"?`Connect your iPad to ${ssid} and select Keep connection within 90 seconds.`:"iPad를 "+ssid+"에 연결하고 90초 안에 이 설정에서 연결 유지를 누르세요.");
-        if(!bluetoothMode)watchPiRestart({url:result.url+"/"+(result.accessKey ? "#"+result.accessKey : ""),proof:result.proof,wifiTicket:result.ticket});
-      }else if(action==="offline"||action==="forget"||(action==="automatic"&&!enabled&&result.phase==="offline-pending")){
-        onNetwork(result.phase?result:{...network,phase:"idle"});
-        setMessage(language==="en"?`Connect your iPad to ${pi?.ssid||"the device hotspot"}.`:"iPad Wi-Fi에서 "+(pi?.ssid||"리모트 디바이스 핫스팟")+"에 연결하세요.");
-        if(!bluetoothMode && result.url && result.proof)watchPiRestart({url:result.url+"/",proof:result.proof});
-      }else{onNetwork(result);setMessage(action==="confirm"?t("외부 Wi-Fi를 저장했습니다."):"");}
+      onNetwork(await api("external-wifi",{action,...(ssid?{ssid,password}:{})}));
+      setEditing(false);
     }catch(e){setMessage(e.message)}finally{setBusy(false)}
   }
   function openBluetooth(){
@@ -190,28 +177,31 @@ export default function ConnectionChoice({api,pi,network,onNetwork,t,language}){
   }
   return <>
     <label className="setting-field"><span>{t("연결 모드")}</span><select aria-label={t("연결 모드")} value={mode} disabled={busy} onChange={e=>select(e.target.value)}>
-      <option value="offline">{t("오프라인 (기본)")}</option><option value="hotspot">{t("핫스팟")}</option><option value="ble">{t("블루투스")}</option>
+      <option value="hotspot">{ko?"디바이스 핫스팟":"Device hotspot"}</option><option value="ble">{t("블루투스")}</option>
     </select></label>
-    <p>{t({offline:"iPad를 리모트 디바이스의 Wi-Fi에 직접 연결합니다. 인터넷이 없는 곳에서도 리모트를 쓸 수 있습니다.",hotspot:"리모트 디바이스와 iPad를 같은 공유기 또는 휴대폰 핫스팟에 연결합니다.",ble:"iPad의 인터넷 Wi-Fi를 유지하고 Bluefy에서 리모트 디바이스와 연결합니다."}[mode])}</p>
     {mode==="ble"?<>
       <div className="setting-field"><span>{t("Bluetooth 기기")}</span><strong>Cortex Remote</strong></div>
       {!bluetoothMode&&<form onSubmit={e=>{e.preventDefault();openBluetooth()}}>
         <label className="setting-field">{t("리모트 HTTPS 주소")}<input required type="url" value={entry} onChange={e=>setEntry(e.target.value)}/></label>
         <button>{t("Bluetooth 연결 열기")}</button></form>}
     </>:<>
-      {mode==="offline"&&<div className="setting-field"><span>{t("Wi-Fi 이름")}</span><strong>{pi?.ssid||"—"}</strong></div>}
-      {network?.version>=3 && <label className="setting-field"><span>{t("저장한 Wi-Fi에 자동 연결")}</span><input type="checkbox" checked={!!network.autoWifi} disabled={busy}
-        onChange={e=>{setChoice(e.target.checked?"hotspot":"offline");act("automatic",undefined,undefined,e.target.checked)}}/></label>}
-      {network?.version>=3 && <p>{t(network.autoWifi?"저장한 Wi-Fi가 보이면 자동 연결하고, 끊기면 오프라인 모드로 돌아갑니다.":"개인 핫스팟을 사용합니다. 저장한 Wi-Fi 정보는 유지됩니다.")}</p>}
-      {mode==="hotspot"&&station&&<div className="setting-field"><span>{t("외부 Wi-Fi")}</span><strong>{network.ssid||t("연결됨")}</strong></div>}
+      <div className="setting-field"><span>{t("Wi-Fi 이름")}</span><strong>{pi?.ssid||"—"}</strong></div>
       <div className="setting-field"><span>{t("리모트 주소")}</span><code>{endpoint?.replace(/^https?:\/\//,"")||"—"}</code></div>
-      {mode==="hotspot"&&!network?.version&&<p>{t("외부 Wi-Fi 설정은 리모트 디바이스 네트워크 서비스에 연결하면 사용할 수 있습니다.")}</p>}
-      {mode==="hotspot"&&network?.version&&(network.version<3||network.autoWifi)&&!changing&&phase!=="trial"&&<ExternalWifiForm api={api} t={t} busy={busy}
-        ownSsid={pi?.ssid} currentSsid={station?network.ssid:""} join={(ssid,password)=>act("join",ssid,password)}/>}
-      {changing&&<p role="status">{t("리모트 디바이스가 Wi-Fi를 전환하고 있습니다.")}</p>}
-      {mode==="hotspot"&&phase==="trial"&&<button disabled={busy} onClick={()=>act("confirm")}>{t("연결 유지")}</button>}
-      {mode==="offline"&&station&&<button disabled={busy} onClick={()=>act(network.canOffline?"offline":"forget")}>{t(network.canOffline?"리모트 디바이스 핫스팟으로 전환":"외부 Wi-Fi를 지우고 리모트 디바이스 핫스팟으로 전환")}</button>}
-      {bluetoothMode&&endpoint&&!changing&&mode===networkMode(network)&&<form onSubmit={openWifi}>{station && <label className="setting-field">{t("Wi-Fi 리모트 접속 키")}<input type="password" required autoComplete="off" value={entry} onChange={e=>setEntry(e.target.value)}/></label>}<button>{t("Wi-Fi 리모트 열기")}</button></form>}
+      {network?.version>=4 ? <>
+        <label className="setting-field"><span>{label}</span><button type="button" role="switch" aria-label={label}
+          aria-checked={shared || editing} disabled={busy || changing} onClick={()=>{
+            setMessage("");
+            if(shared)act("stop-sharing");
+            else if(editing){setEditing(false);act("stop-sharing")}
+            else setEditing(true);
+          }}>{shared || editing?"On":"Off"}</button></label>
+        {editing && !shared && !changing && <ExternalWifiForm api={api} t={t} busy={busy} ownSsid={pi?.ssid} join={(ssid,password)=>act("share",ssid,password)}/>}
+        {editing && <p>{ko?"채널이 바뀌면 핫스팟이 잠시 재연결될 수 있습니다. iPad는 같은 Wi-Fi에 두세요.":"A channel change may briefly reconnect the hotspot. Keep your iPad on the same Wi-Fi."}</p>}
+        {connected && <div className="setting-field"><span>{t("외부 Wi-Fi")}</span><strong>{network.ssid}</strong></div>}
+        {changing && <p role="status">{t("리모트 디바이스가 Wi-Fi를 전환하고 있습니다.")}</p>}
+        {network.errorCode && !changing && <p role="status">{ko?"외부 Wi-Fi 연결이 끊겼거나 연결할 수 없습니다. 핫스팟에서 다시 시도하세요.":"External Wi-Fi is unavailable. Retry from the device hotspot."}</p>}
+      </> : <p>{ko?"인터넷 공유에는 최신 리모트 디바이스 네트워크 서비스가 필요합니다.":"Internet sharing requires the updated remote device network service."}</p>}
+      {bluetoothMode && endpoint && <form onSubmit={openWifi}><button>{t("Wi-Fi 리모트 열기")}</button></form>}
     </>}
     {message&&<p role="status">{message}</p>}
 
