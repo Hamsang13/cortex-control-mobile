@@ -335,12 +335,22 @@ function RotaryScale({count,value}) {
     })}
   </svg>;
 }
-function Knob({ p, scene, commit, assign, disabled, readOnly }) {
+function ExpressionKnob(props) {
+  const {p} = props;
+  const {expression} = useMeterFrame();
+  const port = "exp_port." + p.expression;
+  const level = expression?.[port + ".level"];
+  const min = p.expressionMin ?? 0, max = p.expressionMax ?? 1;
+  const pedalValue = expression?.[port + ".plugged"] !== false && Number.isFinite(level)
+    ? min + (max - min) * Math.max(0, Math.min(1, level)) : null;
+  return <Knob {...props} pedalValue={pedalValue}/>;
+}
+function Knob({ p, scene, commit, assign, disabled, readOnly, pedalValue }) {
   const current = p.values[p.assigned ? scene : 0];
   const [preview, setPreview] = useState(null),
     gesture = useRef(null);
   useEffect(() => () => clearTimeout(gesture.current?.timer), []);
-  const value = preview ?? current ?? 0;
+  const value = preview ?? pedalValue ?? current ?? 0;
   const positions=p.steps || p.increments || 0;
   function start(e) {
     if (readOnly || !e.isPrimary || e.button!==0 || current == null || gesture.current) return;
@@ -430,7 +440,7 @@ function Knob({ p, scene, commit, assign, disabled, readOnly }) {
       </small>
       {p.assigned && <SceneMark scene={scene}/>}
       {scaleSteps>1 && <RotaryScale count={scaleSteps} value={value}/>}
-      {p.type==="fader"?<span className="fader-track"><i style={{bottom:(value*100)+"%"}}/></span>:<i className={"dial" + (p.expression ? " expression-dial" : "")} style={{ "--angle": p.expression ? "0deg" : value * 270 - 135 + "deg" }}>{p.expression ? "X"+p.expression : null}</i>}
+      {p.type==="fader"?<span className="fader-track"><i style={{bottom:(value*100)+"%"}}/></span>:<i className={"dial" + (p.expression ? " expression-dial" : "")} style={{ "--angle": value * 270 - 135 + "deg" }}>{p.expression ? "X"+p.expression : null}</i>}
       <output>{current == null ? "—" : formatted}</output>
     </button>
   );
@@ -441,7 +451,7 @@ function ParameterControl(props) {
       (!p.type && (p.steps === 2 || p.options?.length > 2))) {
     return <ChoiceParameter {...props} pressButton={props.pressButton || p.type==="toggleButton"} />;
   }
-  return <Knob {...props} />;
+  return p.expression ? <ExpressionKnob {...props}/> : <Knob {...props}/>;
 }
 function BlockParameter(props){
   const p=props.p;
@@ -1816,7 +1826,10 @@ function App() {
   const panelSlots=displayedParams?.flatMap(p=>[...Array(compactParams?0:p.leadingSpaces||0).fill(null),p])??[];
   const pageCount=active?.model===26003 ? 1 : looperSelected ? 2 : Math.ceil(panelSlots.length/perPage);
   const shownPage=Math.min(page,Math.max(0,pageCount-1));
-  const editorMenu = active && <BlockMenu key={[s.identity,active.row,active.col,active.model].join("-")} block={active} blocks={s.blocks} disabled={paused} action={blockAction}/>;
+  const [copied,setCopied]=useState(null);
+  const [looperRevision,setLooperRevision]=useState(0);
+  const queryBlock=(a,d={})=>api(a,{usbSession:s.usbSession,identity:s.identity,rev:s.rev,scene:s.scene,row:active.row,col:active.col,...d});
+  const editorMenu = active && <BlockMenu key={[s.identity,active.row,active.col,active.model].join("-")} block={active} blocks={s.blocks} disabled={paused} action={blockAction} query={queryBlock} color={style(active.category)[2]} onLooperReset={()=>setLooperRevision(v=>v+1)} copy={key=>setCopied({session:s.usbSession,key})} paste={copied && copied.session===s.usbSession?()=>blockAction("block-paste",{clipboard:copied.key}):null}/>;
   function blockAction(a, d = {}, done) {
     if (a==="assign") return queueEditorEdit(a,{index:d.index},done);
     if (active) return queueEditorEdit(a,d,done);
@@ -2255,7 +2268,7 @@ function App() {
                 open={openRoute} paused={paused} commit={writeKnob}
                 setPoints={points=>queueEditorEdit("split",points)}
                 assign={p=>queueEditorEdit("route-assign",{index:p.index})}/>}
-              {looperSelected && performanceLocked && (!gig || paramsOpen) && <LooperPanel key={[s.identity,active.row,active.col].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} />}
+              {looperSelected && performanceLocked && (!gig || paramsOpen) && <LooperPanel key={[s.identity,active.row,active.col,looperRevision].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} />}
               {!performanceLocked && active && (!gig || paramsOpen) && (active.irSlots ? <IRPanel key={[s.identity,active.row,active.col,active.model].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index})} select={(slot,entry)=>blockAction("ir-select",{slot,key:entry.key,name:entry.name})} load={loadIRLibrary}/> : isGraphicEQ(active) ? <GraphicPanel key={[s.identity,active.row,active.col,active.model,s.scene].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : [4000,4001].includes(active.model) ? <ParametricPanel key={[s.identity,active.row,active.col].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : [18012,30001].includes(active.model) ? React.createElement(active.model===18012?MultivoicerPanel:SynthPanel,{key:[s.identity,active.row,active.col,active.model,s.scene].join(":"),block:active,scene:s.scene,Parameter:BlockParameter,menu:editorMenu,power:powerButton,readOnly:paused,write:writeKnob,assign:p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}) : active.params.some(p=>p.index===1 && p.textOptions) && active.params.some(p=>p.index===9 && p.textOptions) ?
                 <CabinetPanel isInactive={isInactive} menu={editorMenu} key={[s.identity,active.row,active.col,active.model,s.scene,usbPaused].join("-")} block={active} scene={s.scene}
                   readOnly={paused} previewCabinet={usbPaused ? previewCabinet : null} commit={writeKnob} Parameter={BlockParameter}
@@ -2285,7 +2298,7 @@ function App() {
                     )}
                     {powerButton}
                   </div>
-                  {looperSelected && !shownPage && <LooperPanel key={[s.identity,active.row,active.col].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} />}
+                  {looperSelected && !shownPage && <LooperPanel key={[s.identity,active.row,active.col,looperRevision].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} />}
                   <ParameterPage key={[s.identity,active.row,active.col,active.model].join("-")}
                     compact={compactParams} multiple={pageCount>1} muted={active.bypass[s.scene]}
                     turn={delta=>G(Math.max(0,Math.min(pageCount-1,shownPage+delta)))}>
@@ -2336,7 +2349,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => H(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.2</span>
+        <span className="foot-version">Cortec Remote v0.11.3</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());

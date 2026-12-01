@@ -615,6 +615,8 @@
         grid-template-columns: minmax(92px, 20%) 1fr;
         min-height: clamp(145px, 28vh, 265px);
       }
+      .workspace main > .scroll:has(+ .panel) {margin-bottom:auto}
+      .workspace main > .panel + .gig-panel {margin-top:0;padding-top:0}
       .gig-side {
         display: flex;
         flex-direction: column;
@@ -1014,7 +1016,10 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
 .preset-name .instrument-tag{flex:none;width:16px;height:16px;color:#b5b5b5}
 .preset-directory-view .directory button>small{flex:0 1 auto;max-width:36%;min-width:0;text-align:right;overflow-wrap:anywhere}.preset-directory-view .directory section>small{display:block;padding:6px;color:#aaa}
 .expression-dial {display:grid;place-items:center;font:600 12px system-ui;color:#41dc63;border-color:#111;background:#080808}
-.expression-dial:after {display:none}
+.dial.expression-dial {transform:none}
+.expression-dial:after {display:block;left:calc(50% - 1px);top:1px;height:5px;transform-origin:50% calc(50cqw - 1px);transform:rotate(var(--angle));transition:transform 50ms linear;background:currentColor}
+.expression-dial {container-type:inline-size}
+@media (prefers-reduced-motion:reduce){.expression-dial:after {transition:none}}
 .param:has(.expression-dial) output,.expression-choice {color:#41dc63}
 .device-menu {position:fixed;z-index:100;background:#202020;border:1px solid #505050;border-radius:5px;padding:5px;width:min(260px,96vw);max-height:80dvh;overflow:auto;color:#eee}
 .device-menu button {display:block;text-align:left;width:100%;padding:7px;background:transparent}
@@ -1025,7 +1030,18 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
 .expression-pane {top:65px;left:8px;bottom:45px;display:flex;flex-direction:column;gap:8px;padding:12px}
 .expression-pane label {display:flex;align-items:center;gap:8px;padding:4px}
 .expression-pane input[type=range] {min-width:0;flex:1;accent-color:#41dc63}
-.expression-pane>button:last-child {margin-top:auto}
+.expression-pane {width:min(360px,calc(100vw - 16px));box-sizing:border-box;overflow:auto}
+.pedal-title,.pedal-parameter {display:flex;align-items:center;justify-content:space-between;gap:6px}
+.pedal-parameter {flex-wrap:wrap;background:#222;padding:4px 8px}
+.pedal-parameter input,.expression-pane input {accent-color:#41dc63}
+.pedal-range {width:100%;padding:0 8px 6px;box-sizing:border-box}
+.pedal-range output {font-size:12px}
+.pedal-track {position:relative;height:30px;background:linear-gradient(to right,#444 var(--lo),#41dc63 var(--lo) var(--hi),#444 var(--hi)) center/100% 3px no-repeat}
+.pedal-track input {position:absolute;inset:0;margin:0;width:100%;appearance:none;background:transparent;pointer-events:none}
+.pedal-track input::-webkit-slider-thumb {appearance:none;width:16px;height:16px;border:2px solid #41dc63;border-radius:50%;background:#161616;pointer-events:auto}
+.pedal-track input::-moz-range-thumb {width:14px;height:14px;border:2px solid #41dc63;border-radius:50%;background:#161616;pointer-events:auto}
+.expression-pane .pedal-id {color:#41dc63}
+.expression-pane>button:last-child {margin-top:auto;align-self:flex-end}
 .panel:has(.block-power) .panelhead {padding:0 6px;height:34px;box-sizing:border-box}
 .panel :is(.panelhead,.cab-title):has(.block-power) button {min-height:32px;height:32px;padding-block:0}
 .panel .block-power {position:relative;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:40px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
@@ -1043,7 +1059,7 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
 .route-output-meter output {bottom:22px}
 @media (max-width:599px) and (orientation:portrait) {
   .panel .parameter-page {grid-template-columns:repeat(3,minmax(0,1fr));touch-action:none;user-select:none;-webkit-user-select:none}
-  .parameter-page[data-paged] {grid-template-rows:repeat(2,68px)}
+  .parameter-page[data-paged] {grid-auto-rows:68px}
   .parameter-page .param {height:68px;min-width:0;padding:5px;overflow:hidden}
   .parameter-page .param:disabled {pointer-events:none}
   .parameter-page .param small {top:5px;left:5px;right:4px;line-height:11px}
@@ -1063,6 +1079,7 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
 .refresh-prompt {width:min(420px,calc(100vw - 32px));box-sizing:border-box;padding:18px;color:#eee;background:#202020;border:1px solid #464646;border-radius:8px}
 .refresh-prompt::backdrop {background:#000a}
 .refresh-prompt h2 {margin:0;font-size:16px}
+.reset-dialog-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:12px}
 .refresh-prompt .actions {display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
 .refresh-prompt button {background:#333}
 .device-heading-row{display:flex;align-items:center;gap:5px;min-width:0}.settings-launch{display:grid;place-items:center;flex:none;width:30px;height:30px;background:transparent;color:#bbb;padding:0}
@@ -1243,6 +1260,23 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
 .synth-slider>button,.synth-rate button{min-height:27px}
 .synth-slider.bar-40>button{display:flex;align-items:center;gap:12px;background:transparent;border:0}.synth-slider.bar-40>button:after{display:none}
 .octave-track{position:relative;flex:1;margin:0 5px;height:2px;background:#555}.octave-track:before{content:"";position:absolute;inset:-2px 0;background:repeating-linear-gradient(90deg,#666 0 2px,transparent 2px 25%)}.octave-track b{position:absolute;top:50%;transform:translate(-50%,-50%);width:10px;height:10px;border-radius:50%;background:#888}
+      .virtual-preset-backdrop {position:fixed;inset:0;background:#0009;z-index:1500;display:grid;place-items:center}
+      .virtual-preset-dialog {width:min(604px,96vw);height:min(468px,90dvh);display:grid;grid-template:51px minmax(0,1fr)/28% minmax(0,1fr);gap:1px;background:#101010;border-radius:8px;overflow:hidden;color:#ccc}
+      .virtual-preset-title {grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:0 12px;background:#151515}
+      .virtual-preset-title button,.virtual-preset-row button,.virtual-preset-dialog nav button {border:0;background:transparent}
+      .virtual-preset-title b {color:var(--c,#eee)}
+      .virtual-preset-dialog nav,.virtual-preset-list {background:#202020;padding:7px;overflow:auto;min-width:0}
+      .virtual-preset-dialog nav {display:flex;flex-direction:column;align-items:stretch}
+      .virtual-preset-dialog small {font-size:10px;color:#999}
+      .virtual-preset-dialog nav small,.virtual-preset-list>small {display:block;padding:7px}
+      .virtual-preset-dialog nav button,.virtual-preset-row>button:first-child {text-align:left;min-height:30px}
+      .virtual-preset-dialog nav button[aria-pressed=true] {background:#121212;color:#50ee79}
+      .virtual-preset-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center}
+      .virtual-preset-row>button:last-of-type {grid-column:3}
+      .virtual-preset-row>button[aria-pressed=true] {color:#50ee79}
+      .virtual-preset-row:hover,.virtual-preset-row:focus-within {background:#303030}
+      .virtual-preset-actions {grid-column:1/-1;display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;background:#161616;padding:5px}
+      .virtual-preset-actions form {display:flex;min-width:0}.virtual-preset-actions input {min-width:0;width:100%}
 </style>
   </head>
   <body>

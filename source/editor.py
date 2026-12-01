@@ -11,6 +11,10 @@ from time import monotonic as clock_seconds
 import xml.etree.ElementTree as ET
 
 
+def capture_model(version):
+    return 14001 if str(version) == "2" else 14000
+
+
 def revision(state):
     raw = json.dumps(state, sort_keys=True, allow_nan=False).encode()
     return hashlib.sha256(raw).hexdigest()[:24]
@@ -89,6 +93,17 @@ def expand_model_clones(root):
                 target.attrib.update(override.attrib)
             model.remove(override)
         model.extend(controls)
+
+
+def model_versions(root):
+    models={m.get("id"):m for m in root.findall("Category/Model")}
+    groups={}
+    for key,model in models.items():
+        older=[i.strip() for i in model.get("replaces","").split(",") if i.strip() in models]
+        if not older:continue
+        choices=[dict(id=int(i),name=models[i].get("name"),legacy=i!=key) for i in [key,*older]]
+        for choice in choices:groups[choice["id"]]=choices
+    return groups
 
 
 def model_params(block, model, metadata):
@@ -292,6 +307,10 @@ def read_grid(api, qc, metadata, preset=None):
                         for i in range(2 if model.name.startswith("Dual") else 1)
                     ]} if model and model.category_id == 29 else {}),
                     params=params,
+                    muteIndex=(len(model.parameters) if model and len(block.params)==len(model.parameters)+1
+                               and block.params[-1].param_values and block.params[-1].param_values[0].HasField("float_value") else None),
+                    muteBypass=bool(model and len(block.params)==len(model.parameters)+1 and block.params[-1].param_values
+                                    and block.params[-1].param_values[0].float_value >= .5),
                     bypassAssigned=bypass.scene_mode,
                     bypassSceneIndex=len(block.params),
                     bypass=list(bypass.scenes),
@@ -486,6 +505,7 @@ class Editor:
         root = ET.fromstring(_extract_xml(payload))
         expand_model_clones(root)
         qc._catalog = parse_model_repo(ET.tostring(root, encoding="utf-8"))
+        self.versions=model_versions(root)
         self.metadata = {
             (int(m.get("id")), i): p.attrib
             for m in root.findall("Category/Model")
@@ -536,6 +556,8 @@ class Editor:
         grid = read_grid(self.api, self.qc, self.metadata, preset)
         if self.grid and self.grid["identity"] != grid["identity"]:
             self.clear_edit_history()
+        for b in grid['blocks']:
+            if b['model'] in self.versions:b['versions']=self.versions[b['model']]
         self.grid = grid
         return self.view()
 
@@ -569,7 +591,7 @@ class Editor:
             dict(
                 capture=e.key,
                 name=e.name,
-                model=14001 if e.version == 2 else 14000,
+                model=capture_model(e.version),
                 category="Neural Capture",
                 author=e.author,
                 version=e.version,
@@ -689,7 +711,7 @@ class Editor:
                     plugin=m.plugin_id or None,
                 )
                 for m in self.qc.catalog
-                if not (m.hidden or m.internal or m.category_hidden)
+                if not (m.hidden or m.internal or m.category_hidden or m.superseded)
             ],
             inputs={int(v): v.name for v in self.api.Input},
             outputs={int(v): v.name for v in self.api.Output},
@@ -945,7 +967,7 @@ class Editor:
             self.history_frames = self.read_history_frames()
         if action in (
             "scene-style", "scene-transfer", "expression", "expression-bypass", "stomp", "momentary",
-            "place",
+            "place","model-version","block-apply","block-reset","block-native-preset","mute-mode",
             "delete",
             "move",
             "assign",
@@ -1041,6 +1063,12 @@ class Editor:
         block = next(
             (b for b in state["blocks"] if (b["row"], b["col"]) == (row, col)), None
         )
+        if action=="model-version":
+            choices=self.versions.get(block["model"],[]) if block else []
+            choice=next((v for v in choices if v["id"]==d.get("model")),None)
+            if not choice or choice["id"]==block["model"]:raise ValueError("Choose another version of this model")
+            q.set_block(row,col,q.catalog.get(choice["id"]))
+            return
         if action == "place":
             model = q.catalog.get(d["model"])
             if not model or model.hidden or model.internal or model.category_hidden:
@@ -1049,11 +1077,65 @@ class Editor:
                 if not self.capture_entries:
                     self.captures()
                 entry = self.capture_entries.get(d["capture"])
-                if not entry or model.id != (14001 if entry.version == 2 else 14000):
+                if not entry or model.id not in (14000, 14001):
                     raise ValueError("Capture library changed")
-                q.set_capture(row, col, entry, model=model.id)
+                d["model"] = capture_model(entry.version)
+                q.set_capture(row, col, entry, model=d["model"])
             else:
                 q.set_block(row, col, model)
+            return
+        if action in ("block-native-preset","block-reset"):
+            if not block:raise ValueError("Empty slot")
+            item=d.get("item") if action=="block-native-preset" else next((x for x in model_preset_list(q,block["model"]) if x.is_default),None)
+            if item is not None:
+                load_model_preset(q,row,col,item)
+                return
+        if action in ("block-apply","block-reset"):
+            from pyquadcortex.client import preset
+            message=preset.BinaryPreset()
+            target=message.chains.add(row=row).models.add(column=col)
+            if action=="block-apply":
+                target.CopyFrom(d["record"])
+                target.column=col
+                for i,parameter in enumerate(target.params):
+                    parameter.index=i
+            else:
+                if not block:raise ValueError("Empty slot")
+                current=q.read_current_preset()
+                saved=current.chains[row].models[col]
+                if str(current.hash)!=state["identity"] or saved.hash!=block["model"]:
+                    raise ValueError("The selected block changed")
+                target.hash=saved.hash
+                # Keep the capture/IR identity and the independent mute/bypass preference.
+                for i,parameter in enumerate(saved.params):
+                    if i==block.get("muteIndex") or any(v.HasField("string_value") for v in parameter.param_values):
+                        copy=target.params.add()
+                        copy.CopyFrom(parameter)
+                        copy.index=i
+            q.write_preset(message)
+            if action=="block-apply" and "copiedBypass" in d:
+                from pyquadcortex.client import bypass_state
+                wanted=d["copiedBypass"]
+                actual=bypass_state(q.read_current_preset(),row,col)
+                if actual.scene_mode!=wanted.scene_mode:
+                    q.set_param_scene_mode(row,col,len(target.params),wanted.scene_mode)
+                    actual=bypass_state(q.read_current_preset(),row,col)
+                    if actual.scene_mode!=wanted.scene_mode:
+                        raise ValueError("Device did not confirm the copied scene assignment")
+                active=state["scene"]
+                scenes=range(8) if wanted.scene_mode else (active,)
+                switched=False
+                try:
+                    for scene in scenes:
+                        if actual.scenes[scene]!=wanted.scenes[scene]:
+                            if wanted.scene_mode:
+                                switched=True
+                                q.switch_scene(scene)
+                            q.set_bypass(row,col,wanted.scenes[scene])
+                finally:
+                    if switched:q.switch_scene(active)
+                if bypass_state(q.read_current_preset(),row,col)!=wanted:
+                    raise ValueError("Device did not confirm the copied bypass state")
             return
         if not block:
             raise ValueError("Empty slot")
@@ -1075,6 +1157,10 @@ class Editor:
                 if not entry:
                     raise ValueError("Open the IR library again")
                 q.set_ir(row, col, entry, slot=slot, model=None)
+        elif action == "mute-mode":
+            if block["model"]==27000 or block.get("muteIndex") is None or type(d.get("value")) is not bool:
+                raise ValueError("No mute mode on this block")
+            q.set_param(row,col,param_index=block["muteIndex"],value=float(d["value"]))
         elif action == "bypass-assign":
             # The power control follows the stored model parameters on the wire.
             # Its assignment is read back from the separate bypass table.
@@ -1181,7 +1267,7 @@ def verify_edit(action, data, before, after):
     elif action == "move":
         dest = cell(after, data["toRow"], data["toCol"])
         success = dest and dest["model"] == previous["model"]
-    elif action == "place":
+    elif action in ("place","model-version"):
         success = (
             current
             and current["model"] == data["model"]
@@ -1192,6 +1278,21 @@ def verify_edit(action, data, before, after):
     elif action == "ir-select" and current:
         slot = current["irSlots"][data["slot"]]
         success = slot["key"] == data["key"] and slot["name"] == data["name"]
+    elif action in ("block-reset","block-native-preset"):
+        success = current and previous and current["model"]==previous["model"] and current["capture"]==previous["capture"]
+    elif action == "block-apply":
+        record=data["record"]
+        success=current and current["model"]==record.hash
+        if success:
+            for p in current["params"]:
+                if p["type"]=="grMeter" or p.get("textOptions"):continue
+                source=record.params[p["index"]]
+                values=[v.float_value for v in source.param_values if v.HasField("float_value")]
+                if values and (len(values)!=len(p["values"]) or any(b is None or abs(a-b)>.001 for a,b in zip(values,p["values"])) or p["assigned"]!=source.scene_mode):
+                    success=False
+                    break
+    elif action == "mute-mode" and current:
+        success = current["muteBypass"] == data["value"]
     elif action == "bypass-assign" and current:
         if current["bypassAssigned"] == previous["bypassAssigned"]:
             raise ValueError("본체에서 블록의 씬 할당 변경을 확인하지 못했습니다.")
@@ -1224,3 +1325,60 @@ def verify_edit(action, data, before, after):
                 success = value is not None and abs(value - data["value"]) < 0.002
     if not success:
         raise ValueError("편집 요청과 본체에서 다시 읽은 결과가 다릅니다.")
+
+
+def model_preset_message():
+    """CorOS 4.1 message 71, absent from pyquadcortex 0.40's registry."""
+    from pyquadcortex import registry
+    from pyquadcortex.client import preset
+    from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+    if 71 in registry._BY_TYPE:
+        return registry.class_for(71)
+    file=descriptor_pb2.FileDescriptorProto(name="cortex_remote_model_preset.proto",
+        package="cortex_remote",syntax="proto2",dependency=[preset.DESCRIPTOR.name])
+    def message(name,fields):
+        msg=file.message_type.add(name=name)
+        for number,(key,kind,*target) in enumerate(fields,1):
+            f=msg.field.add(name=key,number=number,type=kind,label=3 if key=="presets" else 1)
+            if target:f.type_name=target[0]
+    message("ID",[("value",9),("is_factory",8),("hash",13)])
+    message("Item",[("id",11,".cortex_remote.ID"),("name",9),("is_default",8),("model",11,".Model")])
+    message("ModelPresetMessage",[("action",5),("request_id",4),("presets",11,".cortex_remote.Item"),
+        ("create_from_row",5),("create_from_column",5),("create_from_hash",5),("loaded_row",5),("loaded_column",5),
+        ("loaded_hash",5),("loaded_capture_version",5),("loaded_preset_id",11,".cortex_remote.ID")])
+    extra=file.message_type.add(name="GridFields")
+    extra.field.add(name="model_preset_to_load",number=5,type=11,type_name=".cortex_remote.ID",label=1)
+    descriptor=descriptor_pool.Default().Add(file).message_types_by_name["ModelPresetMessage"]
+    cls=message_factory.GetMessageClass(descriptor)
+    registry._TYPE_BY_CLASS[cls]=71
+    registry._BY_TYPE[71]=cls
+    return cls
+
+
+def model_preset_list(q,model):
+    from pyquadcortex.client import pa
+    msg=model_preset_message()(action=pa.MessageAction.READ)
+    reply=q._t.request(msg,5)
+    return [item for item in reply.presets if item.id.hash==model]
+
+
+def loaded_model_preset(q,row,col,model):
+    from pyquadcortex.client import pa
+    msg=model_preset_message()(action=pa.MessageAction.READ,loaded_row=row,loaded_column=col,loaded_hash=model)
+    return q._t.request(msg,3).loaded_preset_id
+
+
+def load_model_preset(q,row,col,item):
+    from pyquadcortex.client import pa
+    from google.protobuf import descriptor_pool,message_factory
+    msg=pa.GridMessage(action=pa.MessageAction.UPDATE)
+    if "model_preset_to_load" in msg.DESCRIPTOR.fields_by_name:
+        msg.model_preset_to_load.ParseFromString(item.id.SerializeToString())
+    else:
+        fields=message_factory.GetMessageClass(descriptor_pool.Default().FindMessageTypeByName("cortex_remote.GridFields"))()
+        fields.model_preset_to_load.ParseFromString(item.id.SerializeToString())
+        msg.MergeFromString(fields.SerializeToString())
+    msg.preset.chains.add(row=row).models.add(column=col,hash=item.id.hash)
+    q._t.send(msg)
+    if loaded_model_preset(q,row,col,item.id.hash)!=item.id:
+        raise ValueError("The device did not confirm the selected virtual device preset")

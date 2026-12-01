@@ -4,8 +4,79 @@ import {createPortal} from "react-dom";
 const items = ["Virtual Device Presets", "Save Current Parameters as…", "Reset to Defaults",
   "Assign Expression Pedal", "Assign footswitch", "Change bypass to mute", "Copy Virtual Device"];
 
-export default function BlockMenu({block, blocks, disabled, action}) {
+function PedalRange({param,disabled,write}) {
+  const fields=["expressionMin","expressionMax"];
+  const [draft,setDraft]=useState(null);
+  const values=fields.map((field,i)=>draft?.field===field ? draft.value : Math.round((param[field]??i)*100));
+  function commit(field,value) {
+    setDraft(null);
+    if(value!==Math.round((param[field]??(field==="expressionMin"?0:1))*100))write(field,value/100);
+  }
+  return <div className="pedal-range">
+    <output>{values[0]}% &ndash; {values[1]}%</output>
+    <div className="pedal-track" style={{"--lo":Math.min(...values)+"%","--hi":Math.max(...values)+"%"}}>
+      {fields.map((field,i)=><input key={field} type="range" aria-label={param.name+(i?" toe":" heel")}
+        min="0" max="100" value={values[i]} disabled={disabled}
+        onChange={e=>setDraft({field,value:e.target.valueAsNumber})}
+        onPointerUp={e=>commit(field,e.currentTarget.valueAsNumber)}
+        onPointerCancel={()=>setDraft(null)} onKeyUp={e=>commit(field,e.currentTarget.valueAsNumber)}
+        onBlur={()=>{if(draft?.field===field)commit(field,draft.value)}}/>)}
+    </div></div>;
+}
+
+export default function BlockMenu({block, blocks, disabled, action, query, copy, paste, onLooperReset, color}) {
   const [view, setView] = useState(null);
+  const [loaded,setLoaded]=useState(null);
+  const [names,setNames]=useState([]),[name,setName]=useState(""),[error,setError]=useState("");
+  const dialogTitle=useRef(null);
+  useEffect(()=>{if(view==="presets")dialogTitle.current?.focus();},[view]);
+  const [factory,setFactory]=useState(true),[entry,setEntry]=useState(null),[operation,setOperation]=useState("");
+  const looper=block.model===27000;
+  const legacy=block.versions?.some(version=>version.id===block.model && version.legacy);
+  const [layout,setLayout]=useState(null);
+  const [working,setWorking]=useState(false);
+  const [matchesPreset,setMatchesPreset]=useState(false);
+  useEffect(()=>{
+    if(view!=="menu")return;
+    let active=true;
+    setMatchesPreset(false);
+    setLayout(null);
+    if(looper)query("looper-layout").then(r=>{if(active)setLayout(r);}).catch(e=>{if(active)setError(e.message);});
+    query("block-preset-match").then(r=>{if(active)setMatchesPreset(r.matches);}).catch(()=>{});
+    return ()=>{active=false;};
+  },[view,block.row,block.col,block.model]);
+  async function selectItem(i){
+    setError("");
+    try {
+      if(i===0){setWorking(true);const r=await query("block-presets");setNames(r.entries);setLoaded(r.loaded);setFactory(r.loaded?.id?r.loaded.factory:true);setEntry(null);setOperation("");setView("presets");}
+      if(i===1){setName("");setView("save");}
+      if(i===2){close();action("block-reset");}
+      if(i===3||i===4)setView(i===3?"expression":"stomp");
+      if(i===5 && looper){
+        setWorking(true);
+        await query("looper-reset",{previous:layout.order});
+        onLooperReset();close();
+      }else if(i===5){close();action("mute-mode",{value:!block.muteBypass});}
+      if(i===6){setWorking(true);copy((await query("block-copy")).clipboard);close();}
+    }catch(e){setError(e.message);}
+    finally{setWorking(false);}
+  }
+  async function manage(kind){
+    if(working || !entry)return;
+    setWorking(true);setError("");
+    try{
+      const result=await query("block-"+kind,{id:entry.id,factory:entry.factory,name:name.trim()});
+      setNames(result.entries);setEntry(null);setOperation("");
+    }catch(e){setError(e.message);}
+    finally{setWorking(false);}
+  }
+  async function save(e){
+    e.preventDefault();if(!name.trim()||working)return;
+    setWorking(true);
+    try{await query("block-store",{name:name.trim()});close();}
+    catch(e){setError(e.message);}
+    finally{setWorking(false);}
+  }
   const [pedal, setPedal] = useState(1);
   const [position, setPosition] = useState({});
   const trigger = useRef(null), popup = useRef(null);
@@ -33,19 +104,56 @@ export default function BlockMenu({block, blocks, disabled, action}) {
     const box = trigger.current.getBoundingClientRect();
     setPosition({left: Math.max(4, Math.min(box.left, innerWidth - 264)),
       ...(innerHeight-box.bottom > 275 ? {top:box.bottom} : {bottom:innerHeight-box.top})});
-    setView("menu");
+    setError("");setView("menu");
   }
   return <><button ref={trigger} aria-label="Virtual device menu" aria-expanded={!!view} onClick={open}>⋮</button>
-    {view && createPortal(<div ref={popup} className={"device-menu "+(view==="expression"?"expression-pane":"")} style={view==="expression"?{}:position}>
-      {view==="menu" && items.map((name,i)=><button key={name} disabled={i!==3 && i!==4}
-        onClick={()=>setView(i===3?"expression":"stomp")}>{name}{i===4?"　›":""}</button>)}
-      {view==="stomp" && <><div className="switch-bank">{Array.from("ABCDEFGH",(s,i)=>
-        <button key={s} disabled={disabled} aria-pressed={block.stomp===i}
+    {view && createPortal(<div ref={popup} className={view==="presets"?"virtual-preset-backdrop":"device-menu "+(view==="expression"?"expression-pane":"")} style={view==="expression"||view==="presets"?{}:position} onPointerDown={e=>{if(view==="presets" && e.target===e.currentTarget)close();}}>
+      {error && view!=="presets" && <div role="alert">{error}</div>}
+      {view==="menu" && <>{items.map((name,i)=><React.Fragment key={name}>
+        {i===2 && block.versions?.map(v=><button key={v.id} aria-pressed={v.id===block.model}
+          disabled={disabled||working||v.id===block.model} onClick={()=>{close();action("model-version",{model:v.id});}}>
+          {v.name}{v.legacy?" (Legacy)":""}</button>)}
+        <button disabled={disabled||working||(i===1 && (legacy || matchesPreset))||(i===5 && (looper?!layout?.canReset:block.muteIndex==null))}
+        onClick={()=>selectItem(i)}>{i===5 && looper?"Reset Looper X actions":i===5 && block.muteBypass?"Change mute to bypass":name}</button></React.Fragment>)}
+        {paste && <button disabled={disabled} onClick={()=>{close();paste();}}>Paste Virtual Device</button>}</>}
+      {view==="presets" && <section className="virtual-preset-dialog" role="dialog" aria-modal="true" aria-label="Virtual Device Presets" style={{"--c":color}} onKeyDown={e=>{
+          if(e.key!=="Tab")return;
+          const buttons=[...e.currentTarget.querySelectorAll("button:not(:disabled), input")];
+          if(e.shiftKey && document.activeElement===buttons[0]){e.preventDefault();buttons.at(-1)?.focus();}
+          if(!e.shiftKey && document.activeElement===buttons.at(-1)){e.preventDefault();buttons[0]?.focus();}
+        }}>
+        <div className="virtual-preset-title"><span>{block.category} <b>{block.name}</b></span><button ref={dialogTitle} aria-label="Close virtual presets" onClick={close}>×</button></div>
+        <nav aria-label="Virtual device preset groups"><small>VIRTUAL DEVICE PRESETS</small>
+          {[true,false].map(f=><button key={String(f)} aria-pressed={factory===f} onClick={()=>{setFactory(f);setEntry(null);setOperation("");setError("");}}>{f?"Factory Presets":"User Presets"}</button>)}
+        </nav><div className="virtual-preset-list"><small>{factory?"FACTORY PRESETS":"USER PRESETS"}</small>
+          {error && <div role="alert">{error}</div>}
+          {names.filter(n=>n.factory===factory).sort((a,b)=>Number(b.id==="SpecialFactoryModelPresetID")-Number(a.id==="SpecialFactoryModelPresetID") || a.name.localeCompare(b.name)).map(n=><div className="virtual-preset-row" key={n.id}>
+            <button aria-pressed={loaded?.id===n.id && loaded?.factory===factory} disabled={working} onClick={()=>{close();action("block-load",{id:n.id,factory})}}>{n.name}</button>
+            {n.default && <small>DEFAULT</small>}
+            <button aria-label={"Options for "+n.name} aria-expanded={entry?.id===n.id} onClick={()=>{setEntry(entry?.id===n.id?null:n);setName(n.name);setOperation("");setError("");}}>⋮</button>
+            {entry?.id===n.id && <div className="virtual-preset-actions">
+              {operation==="rename"?<form onSubmit={e=>{e.preventDefault();manage("rename")}}>
+                <input aria-label="Preset name" autoFocus maxLength={24} value={name} onChange={e=>setName(e.target.value)}/>
+                <button disabled={working||!name.trim()}>Save</button><button type="button" onClick={()=>setOperation("")}>Cancel</button></form>:
+               operation==="delete"?<><span>Delete {n.name}?</span><button disabled={working} onClick={()=>manage("delete")}>Delete</button><button onClick={()=>setOperation("")}>Cancel</button></>:
+               <><button disabled={working||n.default} onClick={()=>manage("default")}>Set as Default</button>
+                 {!factory && <><button onClick={()=>setOperation("rename")}>Rename</button><button onClick={()=>setOperation("delete")}>Delete</button></>}</>}
+            </div>}
+          </div>)}
+        </div></section>}
+      {view==="save" && <form onSubmit={save}><label>Preset name<input autoFocus maxLength={24} value={name} onChange={e=>setName(e.target.value)}/></label>
+        <button type="submit" disabled={!name.trim()||working}>Save</button><button type="button" onClick={close}>Cancel</button></form>}
+      {view==="stomp" && <>{block.secondaryFunction && <strong>BYPASS</strong>}<div className="switch-bank">{Array.from("ABCDEFGH",(s,i)=>
+        <button key={s} disabled={disabled || block.secondaryStomp===i} aria-pressed={block.stomp===i}
           onClick={()=>action("stomp",{switch:block.stomp===i?-1:i})}>{s}</button>)}</div>
+        {block.secondaryFunction && <><strong>{block.secondaryFunction}</strong><div className="switch-bank">
+          {Array.from("ABCDEFGH",(letter,i)=><button key={letter} disabled={disabled || block.stomp===i}
+            aria-pressed={block.secondaryStomp===i} onClick={()=>action("stomp",{secondary:true,switch:block.secondaryStomp===i?-1:i})}>{letter}</button>)}
+        </div></>}
         {["Latching","Momentary"].map((name,i)=><button key={name}
-          disabled={disabled || block.stomp==null || blocks.filter(b=>b.stomp===block.stomp).length!==1}
+          disabled={disabled || (looper && i===1) || block.stomp==null || blocks.filter(b=>b.stomp===block.stomp).length!==1}
           aria-pressed={block.stomp!=null && !!block.momentary===!!i} onClick={()=>action("momentary",{value:!!i})}>{name}</button>)}</>}
-      {view==="expression" && <><strong>ASSIGN EXPRESSION PEDAL</strong>
+      {view==="expression" && <><div className="pedal-title"><strong>ASSIGN EXPRESSION PEDAL</strong><button aria-label="Close" onClick={close}>&times;</button></div>
         {[1,2].map(n=><React.Fragment key={n}><button aria-expanded={pedal===n} onClick={()=>setPedal(n)}>Expression Pedal {n} (X{n})</button>
           {pedal===n && <><b>{block.name}</b><label><input type="checkbox" checked={bypass.pedal===n} disabled={disabled}
             onChange={()=>setBypass({pedal:bypass.pedal===n?0:n})}/>BYPASS</label>
@@ -58,13 +166,11 @@ export default function BlockMenu({block, blocks, disabled, action}) {
               <label><input type="checkbox" checked={bypass.latch} disabled={disabled || bypass.mode!==1}
                 onChange={e=>setBypass({latch:e.target.checked})}/>Latch Emulation</label></div>}
             {block.params.filter(p=>!p.textOptions && p.type!=="grMeter" && p.expressionAllowed!==false).map(p=>{
-            const selected=p.expression===n;
-            return <div key={p.index}><label><input type="checkbox" checked={selected} disabled={disabled}
-              onChange={()=>action("expression",{index:p.index,pedal:selected?0:n})}/>{p.name}</label>
-              {selected && ["expressionMin","expressionMax"].map((k,i)=><label key={k+(p[k]??i)}>{i?"Max":"Min"}
-                <input type="range" min="0" max="100" defaultValue={Math.round((p[k]??i)*100)} disabled={disabled}
-                onPointerUp={e=>action("expression",{index:p.index,pedal:n,[k]:Number(e.target.value)/100})}
-                onKeyUp={e=>{if(e.key.startsWith("Arrow")||["Home","End"].includes(e.key))action("expression",{index:p.index,pedal:n,[k]:Number(e.target.value)/100})}}/></label>)}</div>;
+            return <div className="pedal-parameter" key={p.index}><label><input type="checkbox" checked={!!p.expression} disabled={disabled}
+              onChange={()=>action("expression",{index:p.index,pedal:p.expression?0:n})}/>{p.name}</label>
+              {!!p.expression && <><button className="pedal-id" aria-label={p.name+" pedal X"+p.expression} disabled={disabled}
+                onClick={()=>action("expression",{index:p.index,pedal:3-p.expression})}>X{p.expression}</button>
+                <PedalRange param={p} disabled={disabled} write={(field,value)=>action("expression",{index:p.index,pedal:p.expression,[field]:value})}/></>}</div>;
           })}</>}</React.Fragment>)}
         <button onClick={close}>Done</button></>}
     </div>,document.body)}</>;

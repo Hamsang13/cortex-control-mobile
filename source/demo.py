@@ -286,6 +286,11 @@ class Demo:
                         g["splits"].append(
                             dict(row=row, start=d["start"], end=d["end"])
                         )
+                elif a in ("block-apply","block-reset"):
+                    replacement=deepcopy(d["record"]) if a=="block-apply" else block(row,col,b["model"])
+                    if b:g["blocks"].remove(b)
+                    replacement.update(row=row,col=col)
+                    g["blocks"].append(replacement)
                 elif a == "place":
                     if b:
                         g["blocks"].remove(b)
@@ -304,6 +309,8 @@ class Demo:
                     if other:
                         raise ValueError("Destination occupied")
                     b.update(row=d["toRow"], col=d["toCol"])
+                elif a == "mute-mode":
+                    b["muteBypass"] = d["value"]
                 elif a == "bypass-assign":
                     b["bypassAssigned"] = not b["bypassAssigned"]
                     if not b["bypassAssigned"]:

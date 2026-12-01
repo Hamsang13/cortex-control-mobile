@@ -134,9 +134,11 @@ export function ResetControls({api,pi,network,language,external=false}){
         <><strong>{pi?.ssid} · {network.host}</strong><p>{text("재부팅 후 아래 Wi-Fi에 연결해 설정하세요.","After restart, join this setup network.")}</p><p>Cortex-Remote-Setup · {text("암호","Password")}: CortexSetup1</p></>}
       </>}
       <p role="status">{note}</p>
-      <button disabled={busy} onClick={()=>dialog.current.close()}>{text("취소","Cancel")}</button>
-      {token && <button disabled={busy} onClick={()=>setToken("")}>{text("뒤로","Back")}</button>}
-      <button disabled={busy} onClick={submit}>{kind==="reset-full"&&!token?text("계속","Continue"):labels[kind]}</button>
+      <div className="reset-dialog-actions">
+        <button disabled={busy} onClick={()=>dialog.current.close()}>{text("취소","Cancel")}</button>
+        {token && <button disabled={busy} onClick={()=>setToken("")}>{text("뒤로","Back")}</button>}
+        <button disabled={busy} onClick={submit}>{kind==="reset-full"&&!token?text("계속","Continue"):labels[kind]}</button>
+      </div>
     </dialog>
     {!dialog.current?.open && note && <p role="status">{note}</p>}
   </section>

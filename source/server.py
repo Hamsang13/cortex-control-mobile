@@ -120,6 +120,153 @@ def ensure_usb_session():
             raise
 
 
+def virtual_preset_name(value, existing):
+    name=value.strip() if isinstance(value,str) else ""
+    if not 1<=len(name)<=24 or any(n.casefold()==name.casefold() for n in existing):
+        raise ValueError("Choose an unused preset name (1–24 characters)")
+    return name
+
+
+def block_tool(action, data):
+    import base64
+    from copy import deepcopy
+    from editor import integer
+    row, col = integer(data,"row",0,3), integer(data,"col",0,7)
+    state = editor.request("live", {})
+    if any(data.get(k)!=state[k] for k in ("identity","rev","scene")):
+        raise ValueError("Grid changed. Select the block again.")
+    block = next((b for b in state["blocks"] if (b["row"],b["col"])==(row,col)),None)
+    if action!="block-paste" and not block:
+        raise ValueError("Select a block first")
+    model = block["model"] if block else None
+    if action=="block-store" and any(v["id"]==model and v["legacy"] for v in block.get("versions", ())):
+        raise ValueError("Saving a virtual device preset is unavailable for this Legacy model")
+    if action=="block-preset-match":
+        if DEMO:
+            return {"matches":False}
+        from editor import loaded_model_preset
+        return {"matches":bool(loaded_model_preset(connection,row,col,model).value)}
+    if action in ("block-presets","block-store","block-load","block-rename","block-delete","block-default") or (DEMO and action=="block-reset"):
+        if not DEMO:
+            from editor import loaded_model_preset,model_preset_list,model_preset_message
+            from pyquadcortex.client import pa
+            items=model_preset_list(connection,model)
+            def listing(items):
+                return {"entries":[dict(id=x.id.value,factory=x.id.is_factory,name=x.name,default=x.is_default) for x in items]}
+            if action=="block-presets":
+                loaded=loaded_model_preset(connection,row,col,model)
+                return {**listing(items),"loaded":{"id":loaded.value,"factory":loaded.is_factory}}
+            if action in ("block-load","block-rename","block-delete","block-default"):
+                item=next((x for x in items if x.id.value==data.get("id") and x.id.is_factory is data.get("factory")),None)
+                if item is None:raise ValueError("Virtual device preset changed")
+                if action=="block-load":
+                    return editor.request("block-native-preset",{**data,"item":item})
+                if action!="block-default" and item.id.is_factory:
+                    raise ValueError("Factory presets cannot be renamed or deleted")
+                msg=model_preset_message()(action=pa.MessageAction.DELETE if action=="block-delete" else pa.MessageAction.UPDATE)
+                update=msg.presets.add()
+                update.id.CopyFrom(item.id)
+                if action=="block-rename":
+                    update.name=virtual_preset_name(data.get("name"),[x.name for x in items if not x.id.is_factory and x.id!=item.id])
+                elif action=="block-default":
+                    update.is_default=True
+                connection._t.send(msg)
+                from time import sleep
+                for attempt in range(3):
+                    if attempt:sleep(.12)
+                    actual=model_preset_list(connection,model)
+                    found=next((x for x in actual if x.id==item.id),None)
+                    if action=="block-delete":
+                        confirmed=found is None
+                    elif action=="block-default":
+                        confirmed=found and found.is_default
+                    else:
+                        confirmed=found and found.name==update.name
+                    if confirmed:return listing(actual)
+                raise ValueError("The device did not confirm the preset change")
+        else:
+            location=cache_dir / f"demo-virtual-presets-{model}.json"
+            records=json.loads(location.read_text(encoding="utf8")) if location.exists() else {}
+            default_id="SpecialFactoryModelPresetID"
+            def demo_listing():
+                has_default=any(r.get("virtualDefault") for r in records.values())
+                return {"entries":[dict(id=default_id,factory=True,name="Neural DSP® Default",default=not has_default)]+[
+                    dict(id=n,factory=False,name=n,default=bool(records[n].get("virtualDefault"))) for n in sorted(records,key=str.casefold)]}
+            if action=="block-presets":return demo_listing()
+            if action=="block-reset":
+                default=next((r for r in records.values() if r.get("virtualDefault")),None)
+                return editor.request("block-apply",{**data,"record":default}) if default else editor.request(action,data)
+            if action in ("block-rename","block-delete","block-default","block-load"):
+                key=data.get("id")
+                factory=data.get("factory") is True
+                if (factory and key!=default_id) or (not factory and key not in records):
+                    raise ValueError("Virtual device preset changed")
+                if factory and action=="block-load":return editor.request("block-reset",data)
+                if factory and action not in ("block-default","block-load"):
+                    raise ValueError("Factory presets cannot be renamed or deleted")
+                if action=="block-rename":
+                    new_name=virtual_preset_name(data.get("name"),[n for n in records if n!=key])
+                    records[new_name]=records.pop(key)
+                elif action=="block-delete":del records[key]
+                elif action=="block-default":
+                    for n,r in records.items():r["virtualDefault"]=not factory and n==key
+                if action!="block-load":
+                    store_library(location.stem,records)
+                    return demo_listing()
+        name=data.get("name") if action=="block-store" else data.get("id")
+        if not isinstance(name,str) or not name.strip() or len(name)>24:
+            raise ValueError("Enter a preset name (1–24 characters)")
+        name=name.strip()
+        if action=="block-store" and not DEMO:
+            users=[x for x in items if not x.id.is_factory]
+            if len(users)>=32 or any(x.name.casefold()==name.casefold() for x in users):
+                raise ValueError("Choose an unused name and an available user preset slot")
+            msg=model_preset_message()(action=pa.MessageAction.CREATE,create_from_row=row,create_from_column=col,create_from_hash=model)
+            item=msg.presets.add(name=name);item.id.hash=model;item.id.is_factory=False
+            connection._t.send(msg)
+            actual=model_preset_list(connection,model)
+            if not any(x.name==name and not x.id.is_factory for x in actual):
+                raise ValueError("The device did not confirm saving the preset")
+            return listing(actual)
+    if action in ("block-store","block-copy"):
+        if DEMO:
+            record=deepcopy(block)
+            record.pop("virtualDefault",None)
+        else:
+            current=connection.read_current_preset()
+            raw=current.chains[row].models[col]
+            if str(current.hash)!=state["identity"] or raw.hash!=model:
+                raise ValueError("The selected model changed")
+            record=(base64.b64encode(raw.SerializeToString()).decode("ascii"),
+                    api.bypass_state(current,row,col))
+        if action=="block-copy":
+            key=secrets.token_urlsafe(18)
+            copies=getattr(editor,"block_copies",{})
+            if len(copies)>=32:copies.pop(next(iter(copies)))
+            copies[key]=record
+            editor.block_copies=copies
+            return {"clipboard":key}
+        if len(records)>=32 or any(n.casefold()==name.casefold() for n in records):
+            raise ValueError("A preset with that name already exists")
+        records[name]=record
+        store_library(location.stem,records)
+        return {"names":sorted(records,key=str.casefold)}
+    if action=="block-paste":
+        record=getattr(editor,"block_copies",{}).get(data.get("clipboard"))
+    else:
+        record=records.get(name)
+    if record is None:
+        raise ValueError("Preset or copied block is no longer available")
+    if not DEMO:
+        from pyquadcortex.client import preset
+        encoded,bypass=record
+        record=preset.Model.FromString(base64.b64decode(encoded,validate=True))
+        data={**data,"copiedBypass":bypass}
+        if action=="block-load" and record.hash!=model:
+            raise ValueError("Preset model mismatch")
+    return editor.request("block-apply",{**data,"record":record})
+
+
 def device_request(action, data):
     global connection, editor, browse_only, tuner_meter, live_meters, warm_snapshot, preview_stamp
     if "usbSession" in data and data["usbSession"] != usb_session:
@@ -228,29 +375,35 @@ def device_request(action, data):
                     t=connection._t
                     t.send(pa.GridModelMeterMessage(request_id=t.next_request_id(),row=row,column=col))
                 return {"value":sample[1] if sample and sample[0]>=now-.5 else None}
-            if action in ("looper-state","looper-action","looper-layout","looper-swap"):
+            if action in ("looper-state","looper-action","looper-layout","looper-swap","looper-reset"):
                 grid = editor.grid or {}
                 if grid.get("identity") != data.get("identity") or not any(
                     b["model"] == 27000 and (b["row"], b["col"]) == (data.get("row"), data.get("col"))
                     for b in grid.get("blocks", [])
                 ):
                     raise ValueError("Select the current Looper X block")
-                if action in ("looper-layout","looper-swap"):
-                    order = list(getattr(editor, "loop_order", LOOPER_DEFAULT) if DEMO else connection.settings().looper_stomp_assignments)
+                if action in ("looper-layout","looper-swap","looper-reset"):
+                    settings = None if DEMO else connection.settings()
+                    order = list(getattr(editor, "loop_order", LOOPER_DEFAULT) if DEMO else settings.looper_stomp_assignments)
                     if sorted(order) != list(range(8)):
                         raise ValueError("Unknown Looper X footswitch layout")
-                    if action == "looper-swap":
-                        a, b = data.get("source"), data.get("destination")
-                        if order != data.get("previous") or any(type(i) is not int or not 0 <= i < 8 for i in (a,b)):
+                    if action != "looper-layout":
+                        if order != data.get("previous"):
                             raise ValueError("Looper X footswitch layout changed")
-                        order[a],order[b] = order[b],order[a]
+                        if action == "looper-reset":
+                            order = LOOPER_DEFAULT.copy()
+                        else:
+                            a,b = data.get("source"),data.get("destination")
+                            if any(type(i) is not int or not 0 <= i < 8 for i in (a,b)):
+                                raise ValueError("Unknown footswitch")
+                            order[a],order[b] = order[b],order[a]
                         if DEMO:
                             editor.loop_order = order
                         else:
                             connection.update_settings(looper_stomp_assignments=order)
                             if list(connection.settings().looper_stomp_assignments) != order:
                                 raise ValueError("Quad Cortex did not confirm the assignment")
-                    return {"order":order}
+                    return {"order":order,"canReset":order!=LOOPER_DEFAULT}
                 if action == "looper-action":
                     control = data.get("control")
                     release = data.get("release") is True
@@ -340,7 +493,10 @@ def device_request(action, data):
                         raise ValueError(str(exc)) from exc
                     return {}
                 return {**flags, "progress": progress, "label": {1:"Ready",2:"Playing",4:"Recording",5:"Armed",6:"Overdubbing",9:"Duplicating",10:"Punching In"}.get(state,"—")}
-            result = editor.request(action, data)
+            if action in ("block-preset-match","block-presets","block-store","block-copy","block-paste","block-load","block-rename","block-delete","block-default") or (DEMO and action=="block-reset"):
+                result = block_tool(action,data)
+            else:
+                result = editor.request(action, data)
             if isinstance(result, dict) and (action == "live" or "blocks" in result):
                 result["usbSession"] = usb_session
             if action == "live" and not DEMO and not hasattr(editor, "boot_read"):
