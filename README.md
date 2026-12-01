@@ -4,6 +4,16 @@
 
 스마트폰·태블릿·PC의 브라우저에서 Neural DSP Quad Cortex의 프리셋, 씬, 이펙트를 편집하는 비공식 리모트입니다. 쿼코는 USB로 호스트에 연결하고, 브라우저는 로컬 네트워크로 호스트에 접속합니다.
 
+## 화면 예시
+
+**그리드와 파라미터 에디터** — 블록을 선택하면 그 아래에서 이펙트 값을 조절할 수 있습니다.
+
+![그리드에서 Overlord Synth 블록을 선택한 모습과 파라미터 에디터](docs/screenshots/grid-editor.png)
+
+**Gig View** — 리버브를 편집하면서 하단의 A–H 타일로 씬을 전환할 수 있습니다.
+
+![Plate 리버브 에디터와 여덟 개의 씬 타일을 함께 표시한 Gig View](docs/screenshots/gig-view.png)
+
 ## Raspberry Pi에 처음 설치하기
 
 준비물은 **Pi Zero 2 W/WH**, 8GB 이상 microSD, 카드 리더기, 안정적인 5V 전원, USB OTG 어댑터와 데이터 케이블입니다.

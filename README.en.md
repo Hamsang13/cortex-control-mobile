@@ -4,6 +4,16 @@
 
 Cortex Remote is an unofficial browser editor for Neural DSP Quad Cortex presets, scenes and effects. Connect the Quad Cortex to a host over USB, then open the remote on a phone, tablet or computer on the local network.
 
+## Screenshots
+
+**Grid and parameter editor** — Select a block to adjust its effect parameters below the grid.
+
+![Overlord Synth selected on the grid with its parameter editor open](docs/screenshots/grid-editor.png)
+
+**Gig View** — Switch scenes with the A–H tiles while editing the Plate reverb above them.
+
+![Gig View showing the Plate reverb editor above eight scene tiles](docs/screenshots/gig-view.png)
+
 ## Install on Raspberry Pi
 
 You need a **Pi Zero 2 W/WH**, an 8 GB or larger microSD card, a card reader, a reliable 5 V supply, a USB OTG adapter and a USB data cable.
