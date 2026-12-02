@@ -22,7 +22,7 @@ Cortex Remote는 베타 기간에 무료로 사용할 수 있으며, 정식 출�
 
 준비물은 **Pi Zero 2 W/WH**, 8GB 이상 microSD, 카드 리더기, 안정적인 5V 전원, USB OTG 어댑터와 데이터 케이블입니다.
 
-1. [v0.11.1 시험 배포](https://github.com/Hamsang13/cortex-control-mobile/releases/tag/v0.11.1)에서 새 카드용 `.img.xz`를 받습니다. Mac 또는 Windows에서 Raspberry Pi Imager의 **사용자 이미지**로 기록하고 OS 사용자 설정은 건너뜁니다. **선택한 카드의 기존 데이터는 지워집니다.** 한국 밖에서는 첫 부팅 전에 카드의 `bootfs/cortex-country.txt`에 해당 국가 코드를 입력하세요.
+1. [v0.1.0 (BETA) 릴리스](https://github.com/Hamsang13/cortex-control-mobile/releases/tag/v0.1.0)에서 새 카드용 `.img.xz`를 받습니다. Mac 또는 Windows에서 Raspberry Pi Imager의 **사용자 이미지**로 기록하고 OS 사용자 설정은 건너뜁니다. **선택한 카드의 기존 데이터는 지워집니다.** 한국 밖에서는 첫 부팅 전에 카드의 `bootfs/cortex-country.txt`에 해당 국가 코드를 입력하세요.
 2. Pi의 **PWR IN**에 전원을, **USB**에 쿼코의 USB-B 데이터 케이블을 연결합니다. 쿼코에도 전원을 공급합니다.
 3. 휴대폰·태블릿·PC에서 **Cortex-Remote-Setup**에 연결합니다. 최초 암호는 **CortexSetup1**입니다. 설정 화면이 자동으로 뜨지 않으면 브라우저에서 `http://10.42.0.1:8765/`를 여세요.
 4. 개인 핫스팟 이름과 암호를 저장하고 새 Wi-Fi에 연결합니다. **Cortex Remote 열기**를 눌러 주소를 북마크하세요. 첫 설치와 로컬 조작에는 인터넷이나 SSH가 필요 없습니다.

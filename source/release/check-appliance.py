@@ -95,6 +95,9 @@ with socket.socket(socket.AF_UNIX) as s:
 
 def main():
     assert not CONFIG.exists(), "Only for an unclaimed, disposable image"
+    with zipfile.ZipFile("/tmp/cortex-test.zip") as archive:
+        version = json.loads(archive.read("manifest.json"))["version"]
+    expected_label = f"Cortex Remote v{version}".encode()
     setup = wait(lambda:get("/")).decode()
     nonce = re.search('name="proof" value="([^"]+)"',setup)[1]
     status = subprocess.check_output(["nmcli","-g","GENERAL.STATE","device","show","wlan0"],text=True)
@@ -112,7 +115,7 @@ def main():
         return json.load(urllib.request.urlopen(req,timeout=30))
     wait(lambda:api("update-status")["available"])
     assert "ssid Cortex-QA" in subprocess.check_output(["iw","dev","wlan0","info"],text=True)
-    assert b'Cortec Remote' in get("/app.js")
+    assert expected_label in get("/app.js")
     log("PASS private AP, authenticated app, offline first boot")
     saved=CONFIG.read_bytes()
     cache=DATA/".device-library"/"qa-sentinel"
@@ -153,7 +156,7 @@ def main():
         updater.record(dict(active=original,target=failed,ticket="qa-failure",status="pending"))
     wait(lambda:api("update-status")["status"]=="rollback")
     assert updater.state()["active"]==original and CONFIG.read_bytes()==saved and cache.read_bytes()==sentinel
-    assert b'Cortec Remote' in get("/app.js")
+    assert expected_label in get("/app.js")
     log("PASS failed startup rolled back to healthy app")
     check_phone_wifi()
     log("COMPLETE")
