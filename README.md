@@ -6,6 +6,8 @@
 
 [v0.1.0 (BETA) 릴리스](https://github.com/Hamsang13/cortex-control-mobile/releases/tag/v0.1.0)에서 변경 내용과 서명된 업데이트 ZIP을 확인할 수 있습니다.
 
+Cortex Remote는 베타 기간에 무료로 사용할 수 있으며, 정식 출시 이후에도 유료로 전환할 계획은 없습니다.
+
 ## 화면 예시
 
 **그리드와 파라미터 에디터** — 블록을 선택하면 그 아래에서 이펙트 값을 조절할 수 있습니다.

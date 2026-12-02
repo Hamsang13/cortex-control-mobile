@@ -6,6 +6,8 @@ Cortex Remote is an unofficial browser editor for Neural DSP Quad Cortex presets
 
 See the [v0.1.0 (BETA) release](https://github.com/Hamsang13/cortex-control-mobile/releases/tag/v0.1.0) for changes and the signed update ZIP.
 
+Cortex Remote is free during beta. We have no plans to make it a paid product after the official release.
+
 ## Screenshots
 
 **Grid and parameter editor** — Select a block to adjust its effect parameters below the grid.
