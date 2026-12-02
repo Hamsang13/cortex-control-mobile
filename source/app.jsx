@@ -2806,7 +2806,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.8</span>
+        <span className="foot-version">Cortec Remote v0.11.9</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
@@ -2831,14 +2831,13 @@ function App() {
       {settingsOpen && <DeviceSettings features={features} changeFeature={changeFeature} key={trialTicket || "settings"} settingsLanguage={settingsLanguage} api={api} network={network} onNetwork={updateNetwork} online={!!liveState && !paused && !performanceLocked} close={()=>setSettingsOpen(false)}/>}
       {!paused && ioOpen && <IOSettings api={api} readOnly={paused || performanceLocked} close={()=>setIOOpen(false)}/>}
       {modeDraft && <Modal className="mode-config-dialog" title="Modes Configuration" close={()=>setModeDraft(null)}>
-        <p>Drag a mode onto another to create a Hybrid. The dragged mode uses the upper row. You can also select two cards in order.</p>
+        <p>Drag a mode onto another to create a Hybrid. The dragged mode uses the upper row.</p>
         <div className="mode-cycle-cards" aria-label="Mode cycle"><span className="mode-cycle-label">CYCLE</span>
           {modeDraft.cycle.map((mode,index)=><div className="mode-card-wrap" key={index}><span className="mode-insert-gap" data-mode-gap={index}/><button key={index} type="button" data-mode-card={index} aria-pressed={modeSource===index}
             data-drop={mode<3 && modePreview?.mode<3 && modePreview?.target===index}
             onClick={e=>{
               if(modeDrag.current?.moved && e.detail!==0){modeDrag.current=null;return}
-              if(modeSource==null || modeSource===index){setModeSource(modeSource===index?null:index);return}
-              dropMode(modeSource,index);setModeSource(null);
+              setModeSource(modeSource===index?null:index);
             }}
             onContextMenu={e=>e.preventDefault()}
             onPointerDown={e=>{
@@ -2873,6 +2872,11 @@ function App() {
                 return {...draft,cycle};
               });
             }}>{[...new Set(gigRows[mode])].map(name=><span className="mode-card-row" key={name}><img alt="" draggable={false} width="20" height="20" src={icons[({SCENE:"modeScene",PRESET:"modePreset",STOMP:"modeStomp"})[name]]}/>{name}</span>)}</button>
+            {mode<3 && modeSource===index && <button className="remove-mode-card" aria-label="Remove selected mode"
+              disabled={modeDraft.cycle.length===1} onClick={()=>{
+                setModeDraft({...modeDraft,cycle:modeDraft.cycle.filter((_,j)=>j!==index)});
+                setModeSource(null);
+              }}>&times;</button>}
             {mode>=3 && <div className="hybrid-actions">
               <button aria-label="Swap Hybrid rows" onClick={()=>setModeDraft({...modeDraft,cycle:modeDraft.cycle.map((n,j)=>j===index?gigRows.findIndex(([upper,lower])=>upper===gigRows[mode][1] && lower===gigRows[mode][0]):n)})}>&#8645;</button>
               <button aria-label="Split Hybrid" disabled={modeDraft.cycle.length>=3} onClick={()=>{
@@ -2888,12 +2892,19 @@ function App() {
           <div className="mode-foot-display" aria-hidden="true"><i/><b/><i/></div>
           {gigRows[modeDraft.cycle.find(mode=>mode>=3)].map((name,index)=><div key={index} data-mode={name}><span>{name}</span>{Array.from({length:4},(_,i)=><i key={i}/>)}<em aria-hidden="true"/></div>)}
         </div>}
+        {modeDraft.cycle.length<3 && <details className="mode-add-options">
+          <summary>+ Add mode</summary>
+          <div>{[1,0,2].filter(mode=>!modeDraft.cycle.includes(mode)).map(mode=>
+            <button key={mode} type="button" onClick={e=>{
+              e.currentTarget.closest("details").open=false;
+              setModeDraft({...modeDraft,cycle:[...modeDraft.cycle,mode]});
+            }}>{gigRows[mode][0]}</button>)}</div>
+        </details>}
         <details className="mode-cycle-options"><summary>Edit slots</summary>
         {modeDraft.cycle.map((n,i)=><div key={i}><select aria-label={"Mode slot "+(i+1)} value={n}
           onChange={e=>setModeDraft({...modeDraft,cycle:modeDraft.cycle.map((m,j)=>i===j?Number(e.target.value):m)})}>
           {gigRows.map((rows,v)=><option key={v} value={v}>{[...new Set(rows)].join(" / ")}</option>)}</select>
           <button disabled={modeDraft.cycle.length===1} onClick={()=>setModeDraft({...modeDraft,cycle:modeDraft.cycle.filter((_,j)=>j!==i)})}>Remove</button></div>)}
-        {modeDraft.cycle.length<3 && <button onClick={()=>setModeDraft({...modeDraft,cycle:[...modeDraft.cycle,[0,1,2].find(n=>!modeDraft.cycle.includes(n))]})}>Add mode</button>}
         </details>
         <div className="mode-cycle-actions"><button type="button" onClick={()=>setModeDraft({...modeDraft,cycle:[1,0,2]})}>Reset to defaults</button>
         <button disabled={performanceLocked || new Set(modeDraft.cycle).size!==modeDraft.cycle.length || modeDraft.cycle.filter(m=>m>=3).length>1 || modeDraft.cycle.every(m=>m>=3)} onClick={async()=>{
