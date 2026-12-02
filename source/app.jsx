@@ -55,6 +55,7 @@ function family(name = "") {
 import pluginNames from "./plugin-names.json";
 const gridPluginLabels = {1:"NAM",3:"PLI",4:"PAR",5:"NOL",9:"WON",10:"GOJ",11:"SLO",12:"HEN",13:"PET",15:"RAB",20:"MIS",21:"MAY"};
 const captureIconByDevice = {1:"captureAmp", 2:"captureCombo", 3:"captureAmpCab", 5:"capturePedal", 6:"captureFuzz", 7:"captureCompressor", 8:"captureOverdrive"};
+const captureColorFamily = {1:"Amp", 2:"Amp", 3:"Amp", 5:"Overdrive", 6:"Overdrive", 7:"Compressor", 8:"Overdrive"};
 function Icon({ category, name = "", plugin, captureDevice, rail = false, selected = false }) {
   const map = {
     plugins: "plugin",
@@ -77,15 +78,17 @@ function Icon({ category, name = "", plugin, captureDevice, rail = false, select
     icons[key + (rail ? "Rail" : plugin ? "Plugin" : "")] ||
     icons[key] ||
     icons.utility;
+  const captureColor = captureColorFamily[captureDevice] ? style(captureColorFamily[captureDevice])[2] : null;
   const iconSource = React.useMemo(() => {
     const prefix = "data:image/svg+xml;base64,";
-    if (!selected || !source.startsWith(prefix)) return source;
+    if ((!selected && !captureColor) || !source.startsWith(prefix)) return source;
     const svg = new DOMParser().parseFromString(atob(source.slice(prefix.length)), "image/svg+xml");
     const frame = svg.documentElement.querySelector("rect[stroke]");
     if (!frame) return source;
-    frame.setAttribute("stroke-width", "6");
+    if (selected) frame.setAttribute("stroke-width", "6");
+    if (captureColor) frame.setAttribute("stroke", captureColor);
     return prefix + btoa(new XMLSerializer().serializeToString(svg.documentElement));
-  }, [source, selected]);
+  }, [source, selected, captureColor]);
   return (
     <img
       className="icon"
@@ -2296,15 +2299,19 @@ function App() {
       if(!at(row,col) || (row===src.row && col===src.col))return {};
       const side=dropSide(ev,cell);
       if(!side)return {outside:true};
-      const holes=Array.from({length:8},(_,slot)=>slot).filter(slot=>(side==="before"?slot>col:slot<col) && !at(row,slot) &&
-        !(row===src.row && src.col>=Math.min(col,slot) && src.col<=Math.max(col,slot)));
-      holes.sort((a,b)=>Math.abs(a-col)-Math.abs(b-col));
-      if(!holes.length)return {blocked:true};
-      const hole=holes[0], direction=hole<col?-1:1;
-      const shifts={};
-      const width=cell.getBoundingClientRect().width;
-      for(let slot=col;slot!==hole;slot+=direction)shifts[row+":"+slot]=direction*width;
-      return {shifts};
+      function plan(destination, direction) {
+        for(let slot=destination;slot>=0 && slot<8;slot+=direction){
+          if(row===src.row && slot===src.col)return slot===destination?{noop:true}:null;
+          if(at(row,slot))continue;
+          const shifts={};
+          const width=cell.getBoundingClientRect().width;
+          for(let shifted=destination;shifted!==slot;shifted+=direction)
+            shifts[row+":"+shifted]=direction*width;
+          return {shifts,destination,side:direction>0?"before":"after"};
+        }
+        return null;
+      }
+      return (side==="before"?plan(col,1):plan(col,-1) ?? plan(col+1,1)) ?? {blocked:true};
     }
     function move(ev) {
       if (ev.pointerId !== g.id) return;
@@ -2361,13 +2368,14 @@ function App() {
         if (src.row == null) placeModel(src,{row,col});
         else if (src.row !== row || src.col !== col) {
           const insertion=preview(ev,cell);
-          if(insertion.outside || insertion.blocked)return;
+          if(insertion.outside || insertion.blocked || insertion.noop)return;
+          const destination=insertion.destination ?? col;
           remember(
             "move",
-            { row: src.row, col: src.col, toRow: row, toCol: col,
-              side: dropSide(ev,cell) },
+            { row: src.row, col: src.col, toRow: row, toCol: destination,
+              side: insertion.side },
             () => {
-              P({ row, col });
+              P({ row, col:destination });
               reveal(src);
               G(0);
             },
@@ -2863,7 +2871,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.13</span>
+        <span className="foot-version">Cortec Remote v0.11.14</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
