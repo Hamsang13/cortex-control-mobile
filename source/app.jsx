@@ -2277,6 +2277,9 @@ function App() {
         .elementFromPoint(ev.clientX, ev.clientY)
         ?.closest("[data-cell]");
     }
+    function overDelete(ev) {
+      return src.row!=null && Boolean(document.elementFromPoint(ev.clientX,ev.clientY)?.closest("[data-grid-delete]"));
+    }
     function dropSide(ev,cell) {
       const tile=cell.querySelector(".tile");
       if(!tile)return null;
@@ -2312,7 +2315,8 @@ function App() {
         if (window.matchMedia(phoneEditorQuery).matches) setLibraryOpen(false);
       }
       g.moved = true;
-      const cell=target(ev);
+      const deleting=overDelete(ev);
+      const cell=deleting?null:target(ev);
       const insertion=preview(ev,cell);
       D({
         x: ev.clientX,
@@ -2321,6 +2325,7 @@ function App() {
         captureDevice: src.capture ? src.device ?? captureDevices.get(src.capture) : undefined,
         cell: insertion.outside?null:cell?.dataset.cell,
         source: src.row==null?null:src.row+":"+src.col,
+        deleting,
         ...insertion,
       });
     }
@@ -2333,6 +2338,16 @@ function App() {
       D(null);
       if (ev.type === "pointercancel") return;
       if (g.moved) {
+        if(overDelete(ev)){
+          const live=latest.current;
+          if(!paused && !performanceLocked && live?.identity===s.identity &&
+             live.usbSession===s.usbSession && live.rev===s.rev && live.scene===s.scene){
+            remember("delete",{row:src.row,col:src.col},()=>{
+              P(selection=>selection?.row===src.row && selection?.col===src.col?null:selection);
+            });
+          }
+          return;
+        }
         const stompTile=document.elementFromPoint(ev.clientX,ev.clientY)?.closest("[data-stomp-drop]");
         if(stompTile && src.row!=null && !performanceLocked && !paused){
           if(latest.current?.rev===s.rev && latest.current?.usbSession===s.usbSession && latest.current?.identity===s.identity)
@@ -2660,6 +2675,8 @@ function App() {
             <>
               <div className="scroll">
                 <div className="board" data-pair={pair ?? undefined} data-single-row={singleRow??undefined}>
+                  {drag?.source && !paused && !performanceLocked && <div className="grid-delete-drop"
+                    data-grid-delete="" data-over={drag.deleting}>Delete this block</div>}
                   {s && <GridRouting key={s.identity+"-"+s.rev+"-"+s.scene} state={s} pair={pair} singleRow={singleRow} disabled={busy || paused || performanceLocked}
                     selection={route} open={openRoute}
                     commit={points=>remember("split",points)} />}
@@ -2845,7 +2862,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.11</span>
+        <span className="foot-version">Cortec Remote v0.11.12</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
