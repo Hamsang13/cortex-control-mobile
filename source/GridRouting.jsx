@@ -130,16 +130,20 @@ export function GridRouting({state,disabled,commit,open,selection,pair,singleRow
         const p=points(lower?row-1:row);
         const left=lower && p.start>=0 ? gapX(0) : port/2;
         const right=lower && p.end>=0 ? gapX(8) : width-port/2;
-        return <g key={row} fill="none" stroke="#bdbdbd" strokeWidth="1.35">
-          {(displayedInput(state.lanes,row) || lane.output || p.start>=0 || p.end>=0 || state.blocks.some(b=>b.row===row)) ?
-            <><path d={`M${left} ${y}H${right}`} vectorEffect="non-scaling-stroke"/>
-              <path data-wire-row={row} className="wire-hit" stroke="transparent" strokeWidth="18"
-                tabIndex={0} role="button" aria-label={`${row+1}행 배선 편집`}
-                onKeyDown={e=>{if(["Enter"," "].includes(e.key)){e.preventDefault();open(row & ~1,"start")}}}
-                d={`M${left} ${y}H${right}`}/></>:null}
+        const hasLine=Boolean(displayedInput(state.lanes,row) || lane.output || p.start>=0 || p.end>=0 || state.blocks.some(b=>b.row===row));
+        const branches=lower?[]:["start","end"].flatMap((part,i)=>p[part]<0?[]:[
+          {part,path:branch(gapX(p[part]+i),gapX(i*8),y)}
+        ]);
+        const straight=hasLine?`M${left} ${y}H${right}`:"";
+        return <g key={row} fill="none" stroke="#bdbdbd" strokeWidth="1.6">
+          {(hasLine || branches.length>0) && <path d={[straight,...branches.map(b=>b.path)].join(" ")} vectorEffect="non-scaling-stroke"/>}
+          {hasLine && <path data-wire-row={row} className="wire-hit" stroke="transparent" strokeWidth="18"
+            tabIndex={0} role="button" aria-label={`${row+1}행 배선 편집`}
+            onKeyDown={e=>{if(["Enter"," "].includes(e.key)){e.preventDefault();open(row & ~1,"start")}}}
+            d={straight}/>}
           {drag?.row===row && Array.from({length:9},(_,gap)=><circle key={gap} cx={gapX(gap)} cy={y} r="3.8" fill="#151515" stroke="white"/>)}
-          {!lower && ["start","end"].map((part,i)=>p[part]>=0 &&
-            <path data-wire-row={row} className="wire-branch" data-part={part} key={part} d={branch(gapX(p[part]+i),gapX(i*8),y)} vectorEffect="non-scaling-stroke"/>)}
+          {branches.map(({part,path})=><path data-wire-row={row} className="wire-branch" stroke="transparent"
+            strokeWidth="12" data-part={part} key={part} d={path} vectorEffect="non-scaling-stroke"/>)}
         </g>;
       })}
     </svg>

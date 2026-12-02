@@ -2278,18 +2278,23 @@ function App() {
         ?.closest("[data-cell]");
     }
     function dropSide(ev,cell) {
+      const tile=cell.querySelector(".tile");
+      if(!tile)return null;
       const bounds=cell.getBoundingClientRect();
-      return ev.clientX < bounds.left+bounds.width/2 ? "before" : "after";
+      const x=ev.clientX-bounds.left-tile.offsetLeft;
+      const y=ev.clientY-bounds.top-tile.offsetTop;
+      if(x<0 || x>tile.offsetWidth || y<0 || y>tile.offsetHeight)return null;
+      return x<tile.offsetWidth/2?"before":"after";
     }
     function preview(ev,cell) {
       if(!cell || src.row==null)return {};
       const [row,col]=cell.dataset.cell.split(":").map(Number);
       if(!at(row,col) || (row===src.row && col===src.col))return {};
       const side=dropSide(ev,cell);
-      const holes=Array.from({length:8},(_,slot)=>slot).filter(slot=>!at(row,slot) &&
+      if(!side)return {outside:true};
+      const holes=Array.from({length:8},(_,slot)=>slot).filter(slot=>(side==="before"?slot>col:slot<col) && !at(row,slot) &&
         !(row===src.row && src.col>=Math.min(col,slot) && src.col<=Math.max(col,slot)));
-      const penalty=slot=>Number(side==="before"?slot<col:slot>col);
-      holes.sort((a,b)=>penalty(a)-penalty(b)||Math.abs(a-col)-Math.abs(b-col));
+      holes.sort((a,b)=>Math.abs(a-col)-Math.abs(b-col));
       if(!holes.length)return {blocked:true};
       const hole=holes[0], direction=hole<col?-1:1;
       const shifts={};
@@ -2308,14 +2313,15 @@ function App() {
       }
       g.moved = true;
       const cell=target(ev);
+      const insertion=preview(ev,cell);
       D({
         x: ev.clientX,
         y: ev.clientY,
         category: src.category,
         captureDevice: src.capture ? src.device ?? captureDevices.get(src.capture) : undefined,
-        cell: cell?.dataset.cell,
+        cell: insertion.outside?null:cell?.dataset.cell,
         source: src.row==null?null:src.row+":"+src.col,
-        ...preview(ev,cell),
+        ...insertion,
       });
     }
     function stop(ev) {
@@ -2337,7 +2343,9 @@ function App() {
         if (!cell) return;
         const [row, col] = cell.dataset.cell.split(":").map(Number);
         if (src.row == null) placeModel(src,{row,col});
-        else if (src.row !== row || src.col !== col)
+        else if (src.row !== row || src.col !== col) {
+          const insertion=preview(ev,cell);
+          if(insertion.outside || insertion.blocked)return;
           remember(
             "move",
             { row: src.row, col: src.col, toRow: row, toCol: col,
@@ -2348,6 +2356,7 @@ function App() {
               G(0);
             },
           );
+        }
       } else if (src.row != null) select(src.row, src.col);
       else placeModel(src,picked,true);
     }
@@ -2709,7 +2718,7 @@ function App() {
                                     plugin={plugin}
                                   />
                                   {(b.capture || [14000,14001].includes(b.model)) && <span className="grid-capture-mark"
-                                    role="img" aria-label="Neural Capture" title="Neural Capture"><img alt="" draggable={false} src={icons.capture}/></span>}
+                                    role="img" aria-label="Neural Capture" title="Neural Capture"><img alt="" draggable={false} src={icons.captureMark}/></span>}
                                   {Boolean(plugin) && <span className="grid-plugin-label" title={productName} style={{backgroundColor:style(b.category)[2]}}>{gridPluginLabels[plugin] || "PLG"}</span>}
                                 </button>
                                 <button
@@ -2836,7 +2845,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.10</span>
+        <span className="foot-version">Cortec Remote v0.11.11</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());

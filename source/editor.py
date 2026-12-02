@@ -23,6 +23,8 @@ def block_move_steps(blocks, source, target, side=None):
         return [(source, target)]
     holes = [slot for slot in range(8)
              if (row, slot) not in occupied
+             and (side != "before" or slot > col)
+             and (side != "after" or slot < col)
              and not (source[0] == row and min(col, slot) <= source[1] <= max(col, slot))]
     if not holes:
         raise ValueError("No free slot to insert the block in this row")
