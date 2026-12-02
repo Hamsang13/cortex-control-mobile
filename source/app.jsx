@@ -1,3 +1,4 @@
+import {createPortal} from "react-dom";
 import IRPanel from "./IRPanel";
 import MultivoicerPanel from "./MultivoicerPanel.jsx";
 import GraphicPanel,{isGraphicEQ} from "./GraphicPanel.jsx";
@@ -353,20 +354,20 @@ function RefreshPrompt({preset, choose}) {
     </div>
   </dialog>;
 }
-function Modal({ title, close, children }) {
+function Modal({ title, close, children, className="" }) {
   return (
     <div className="shade" onClick={close}>
       <section
-        className="dialog"
+        className={"dialog "+className}
         role="dialog"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
       >
-        <h2>{title}</h2>
+        <h2>{title}{className && <button aria-label="Close" onClick={close}>&times;</button>}</h2>
         {children}
-        <div className="actions">
+        {!className && <div className="actions">
           <button onClick={close}>닫기</button>
-        </div>
+        </div>}
       </section>
     </div>
   );
@@ -1413,7 +1414,25 @@ function App() {
   const s = liveState ?? preview;
   const paused = !liveState;
   const [gigMode,setGigMode]=useState(null), [modeDraft,setModeDraft]=useState(null);
+  const modeDrag=useRef(null);
+  const [modePreview,setModePreview]=useState(null), [modeSource,setModeSource]=useState(null);
+  function dropMode(index,destination) {
+    if(index===destination)return;
+    setModeDraft(draft=>{
+      if(!draft)return draft;
+      const cycle=[...draft.cycle], mode=cycle[index], other=cycle[destination];
+      if(mode==null || other==null || mode>=3 || other>=3)return draft;
+      if(mode!==other && !cycle.some(n=>n>=3)){
+        cycle[destination]=gigRows.findIndex(([upper,lower])=>upper===gigRows[mode][0] && lower===gigRows[other][0]);
+        cycle.splice(index,1);
+      }else{
+        [cycle[index],cycle[destination]]=[cycle[destination],cycle[index]];
+      }
+      return {...draft,cycle};
+    });
+  }
   async function openModeConfig(){
+    setModeSource(null);setModePreview(null);
     if(!liveState)return;
     try{const r=await api("gig-mode",{usbSession:s.usbSession});setModeDraft({previous:r.cycle,cycle:r.cycle});}
     catch(error){T(error.message);}
@@ -1432,15 +1451,28 @@ function App() {
     read();
     return ()=>{stopped=true;clearTimeout(timer)};
   },[!!liveState,liveState?.usbSession,!!liveState?.gigState]);
+  const modeHold=useRef(null), modeHeld=useRef(false);
+  const cancelModeHold=()=>clearTimeout(modeHold.current);
+  useEffect(()=>()=>clearTimeout(modeHold.current),[]);
   function modeButton(className){
     const label=gigRows[gigMode] ? [...new Set(gigRows[gigMode])].join(" / ") : "—";
     return <button className={className} disabled={gigMode==null || !liveState || performanceLocked}
-      aria-label={"Switch footswitch mode · "+label} onClick={async()=>{
+      title={label} aria-label={"Switch footswitch mode: "+label}
+      onPointerDown={e=>{
+        if(!e.isPrimary || e.button!==0)return;
+        cancelModeHold();
+        modeHeld.current=false;
+        modeHold.current=setTimeout(()=>{modeHeld.current=true;openModeConfig()},550);
+      }}
+      onPointerUp={cancelModeHold} onPointerLeave={cancelModeHold} onPointerCancel={cancelModeHold}
+      onContextMenu={e=>{e.preventDefault();cancelModeHold();if(!modeHeld.current)openModeConfig()}}
+      onClick={async()=>{
+        if(modeHeld.current){modeHeld.current=false;return}
         try {
           const result=await api("gig-cycle",{mode:gigMode,usbSession:s.usbSession});
           if(latest.current?.usbSession===s.usbSession)setGigMode(result.mode);
         } catch(error){T(error.message);}
-      }}>{label}</button>;
+      }}><img alt="" width="18" height="18" src={icons[["modePreset","modeScene","modeStomp"][gigMode] ?? "modeHybrid"]}/></button>;
   }
   async function showGig(shown){
     try{await api("gig-visible",{shown,usbSession:liveState?.usbSession});H(shown);}
@@ -2228,7 +2260,8 @@ function App() {
     const escape=e=>{if(e.key==="Escape")setAssignmentKey(null)};
     window.addEventListener("keydown",escape);return ()=>window.removeEventListener("keydown",escape);
   },[assigning]);
-  const editorMenu = active && <BlockMenu key={[s.identity,active.row,active.col,active.model].join("-")} onExpression={()=>{setAssignmentPedal(1);setAssignmentKey(selectedKey)}} block={active} blocks={s.blocks} disabled={paused||!!s.audition} action={blockAction} query={queryBlock} color={style(active.category)[2]} onLooperReset={()=>setLooperLayoutVersion(v=>v+1)} copy={key=>setCopied({session:s.usbSession,key})} paste={canPaste?()=>paste(active.row,active.col):null}/>;
+  const blockMenuRef=useRef(null);
+  const editorMenu = active && <BlockMenu menuRef={blockMenuRef} key={[s.identity,active.row,active.col,active.model].join("-")} onExpression={()=>{setAssignmentPedal(active.params.find(p=>p.expression)?.expression || active.expressionBypass?.pedal || 0);setAssignmentKey(selectedKey)}} block={active} blocks={s.blocks} disabled={paused||!!s.audition} action={blockAction} query={queryBlock} color={style(active.category)[2]} onLooperReset={()=>setLooperLayoutVersion(v=>v+1)} copy={key=>setCopied({session:s.usbSession,key})} paste={canPaste?()=>paste(active.row,active.col):null}/>;
   function blockAction(a, d = {}, done) {
     if (a==="assign") return queueEditorEdit(a,{index:d.index},done);
     if (active) return queueEditorEdit(a,d,done);
@@ -2453,7 +2486,7 @@ function App() {
         </form>}
         {usbPaused && <button onClick={toggleUsb} disabled={busy}>{t("USB 연결")}</button>}
       </section>}
-      {(!paused || hadConnection.current) && <ExpressionAssignment.Provider value={assigning?{pedal:assignmentPedal,write:(p,pedal)=>blockAction("expression",{index:p.index,pedal})}:null}><div inert={paused} className={"workspace"+(assigning?" assigning":"")+(libraryOpen?" library-open":"")}>
+      {(!paused || hadConnection.current) && <ExpressionAssignment.Provider value={assigning?{pedal:assignmentPedal,write:(p,pedal)=>{if(pedal)setAssignmentPedal(pedal);blockAction("expression",{index:p.index,pedal});}}:null}><div inert={paused} className={"workspace"+(assigning?" assigning":"")+(libraryOpen?" library-open":"")}>
         <button disabled={performanceLocked} ref={libraryToggle} className="library-toggle" aria-controls="block-library"
           aria-expanded={libraryOpen} aria-label={libraryOpen?"라이브러리 닫기":"라이브러리 열기"}
           onClick={()=>setLibraryOpen(v=>!v)}><span aria-hidden="true"/></button>
@@ -2558,7 +2591,6 @@ function App() {
             <button onClick={()=>run("audition-cancel")}>Cancel · Esc</button><button onClick={()=>run("audition-accept")}>Accept · Enter</button></div>}
           {canPaste && picked?.col!=null && !at(picked.row,picked.col) && !paused && !performanceLocked && <button onClick={()=>paste(picked.row,picked.col)}>Paste Virtual Device</button>}
           <div className="bar">
-            {modeButton("grid-mode")}
             <button
               disabled={!s || busy}
               aria-label="이전 프리셋"
@@ -2586,6 +2618,7 @@ function App() {
               <SaveIcon/>
             </button>
             {scenes}
+            {modeButton("grid-mode")}
             {features.modelHint && modelHint && <span className="model-origin-hint" role="status">{features.modelPhoto && <ModelPhoto original={modelHint.photo}/>}<span><small>{modelHint.label}</small>{modelHint.text}</span></span>}
           </div>
           {
@@ -2702,9 +2735,11 @@ function App() {
                 >
                   <div className="panelhead">
                     {editorMenu}<span>{active.category}</span>
-                    <b className="grow" style={{ color: "var(--c)" }}>
+                    <span className="grow"><button className="block-preset-link" disabled={paused||!!s.audition}
+                      aria-label={active.name+" · Virtual Device Presets"} title="Virtual Device Presets"
+                      onClick={()=>blockMenuRef.current?.openPresets()}>
                       {active.name}{active.legacy && " (Legacy)"}
-                    </b>
+                    </button></span>
                     {pageCount>1 && active.model!==26003 && Array.from(
                       { length: pageCount },
                       (_, i) => (
@@ -2771,7 +2806,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.7</span>
+        <span className="foot-version">Cortec Remote v0.11.8</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
@@ -2795,16 +2830,76 @@ function App() {
       </>}
       {settingsOpen && <DeviceSettings features={features} changeFeature={changeFeature} key={trialTicket || "settings"} settingsLanguage={settingsLanguage} api={api} network={network} onNetwork={updateNetwork} online={!!liveState && !paused && !performanceLocked} close={()=>setSettingsOpen(false)}/>}
       {!paused && ioOpen && <IOSettings api={api} readOnly={paused || performanceLocked} close={()=>setIOOpen(false)}/>}
-      {modeDraft && <Modal title="Modes configuration" close={()=>setModeDraft(null)}>
+      {modeDraft && <Modal className="mode-config-dialog" title="Modes Configuration" close={()=>setModeDraft(null)}>
+        <p>Drag a mode onto another to create a Hybrid. The dragged mode uses the upper row. You can also select two cards in order.</p>
+        <div className="mode-cycle-cards" aria-label="Mode cycle"><span className="mode-cycle-label">CYCLE</span>
+          {modeDraft.cycle.map((mode,index)=><div className="mode-card-wrap" key={index}><span className="mode-insert-gap" data-mode-gap={index}/><button key={index} type="button" data-mode-card={index} aria-pressed={modeSource===index}
+            data-drop={mode<3 && modePreview?.mode<3 && modePreview?.target===index}
+            onClick={e=>{
+              if(modeDrag.current?.moved && e.detail!==0){modeDrag.current=null;return}
+              if(modeSource==null || modeSource===index){setModeSource(modeSource===index?null:index);return}
+              dropMode(modeSource,index);setModeSource(null);
+            }}
+            onContextMenu={e=>e.preventDefault()}
+            onPointerDown={e=>{
+              if(!e.isPrimary || e.button!==0)return;
+              modeDrag.current={index,id:e.pointerId,x:e.clientX,y:e.clientY,moved:false};
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onDragStart={e=>e.preventDefault()}
+            onPointerMove={e=>{
+              const drag=modeDrag.current;
+              if(drag?.id!==e.pointerId || !e.buttons)return;
+              if(!drag.moved && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5)return;
+              drag.moved=true;
+              const target=document.elementFromPoint(e.clientX,e.clientY)?.closest("[data-mode-card]");
+              setModePreview({x:e.clientX,y:e.clientY,mode,target:target?Number(target.dataset.modeCard):null});
+            }}
+            onPointerCancel={()=>{modeDrag.current=null;setModePreview(null)}}
+            onPointerUp={e=>{
+              const drag=modeDrag.current;
+              if(drag?.id!==e.pointerId)return;
+              setModePreview(null);
+              if(!drag.moved)return;
+              setModeSource(null);
+              const hit=document.elementFromPoint(e.clientX,e.clientY);
+              const target=hit?.closest("[data-mode-card]");
+              const gap=hit?.closest("[data-mode-gap]");
+              if(target)dropMode(drag.index,Number(target.dataset.modeCard));
+              if(gap)setModeDraft(draft=>{
+                const cycle=[...draft.cycle], slot=Number(gap.dataset.modeGap);
+                const [moved]=cycle.splice(drag.index,1);
+                cycle.splice(slot-Number(drag.index<slot),0,moved);
+                return {...draft,cycle};
+              });
+            }}>{[...new Set(gigRows[mode])].map(name=><span className="mode-card-row" key={name}><img alt="" draggable={false} width="20" height="20" src={icons[({SCENE:"modeScene",PRESET:"modePreset",STOMP:"modeStomp"})[name]]}/>{name}</span>)}</button>
+            {mode>=3 && <div className="hybrid-actions">
+              <button aria-label="Swap Hybrid rows" onClick={()=>setModeDraft({...modeDraft,cycle:modeDraft.cycle.map((n,j)=>j===index?gigRows.findIndex(([upper,lower])=>upper===gigRows[mode][1] && lower===gigRows[mode][0]):n)})}>&#8645;</button>
+              <button aria-label="Split Hybrid" disabled={modeDraft.cycle.length>=3} onClick={()=>{
+                const parts=gigRows[mode].map(name=>gigRows.findIndex(([upper,lower])=>upper===name && lower===name));
+                setModeDraft({...modeDraft,cycle:[...new Set(modeDraft.cycle.flatMap((n,j)=>j===index?parts:[n]))]});
+              }}>&#8801;</button>
+            <button aria-label="Remove Hybrid" onClick={()=>setModeDraft({...modeDraft,cycle:modeDraft.cycle.filter((_,j)=>j!==index)})}>&times;</button>
+            </div>}{index===modeDraft.cycle.length-1 && <span className="mode-insert-gap" data-mode-gap={index+1}/>}</div>)}
+        </div>
+        {modePreview && createPortal(<div className="mode-drag-preview" aria-hidden="true"
+          style={{left:modePreview.x,top:modePreview.y}}>{[...new Set(gigRows[modePreview.mode])].join(" / ")}</div>,document.body)}
+        {modeDraft.cycle.some(mode=>mode>=3) && <div className="mode-foot-preview" role="img" aria-label="Hybrid footswitch layout">
+          <div className="mode-foot-display" aria-hidden="true"><i/><b/><i/></div>
+          {gigRows[modeDraft.cycle.find(mode=>mode>=3)].map((name,index)=><div key={index} data-mode={name}><span>{name}</span>{Array.from({length:4},(_,i)=><i key={i}/>)}<em aria-hidden="true"/></div>)}
+        </div>}
+        <details className="mode-cycle-options"><summary>Edit slots</summary>
         {modeDraft.cycle.map((n,i)=><div key={i}><select aria-label={"Mode slot "+(i+1)} value={n}
           onChange={e=>setModeDraft({...modeDraft,cycle:modeDraft.cycle.map((m,j)=>i===j?Number(e.target.value):m)})}>
           {gigRows.map((rows,v)=><option key={v} value={v}>{[...new Set(rows)].join(" / ")}</option>)}</select>
           <button disabled={modeDraft.cycle.length===1} onClick={()=>setModeDraft({...modeDraft,cycle:modeDraft.cycle.filter((_,j)=>j!==i)})}>Remove</button></div>)}
         {modeDraft.cycle.length<3 && <button onClick={()=>setModeDraft({...modeDraft,cycle:[...modeDraft.cycle,[0,1,2].find(n=>!modeDraft.cycle.includes(n))]})}>Add mode</button>}
+        </details>
+        <div className="mode-cycle-actions"><button type="button" onClick={()=>setModeDraft({...modeDraft,cycle:[1,0,2]})}>Reset to defaults</button>
         <button disabled={performanceLocked || new Set(modeDraft.cycle).size!==modeDraft.cycle.length || modeDraft.cycle.filter(m=>m>=3).length>1 || modeDraft.cycle.every(m=>m>=3)} onClick={async()=>{
           try{const r=await api("gig-config",{...modeDraft,usbSession:s.usbSession});setGigMode(r.mode);setModeDraft(null);}
           catch(error){T(error.message);}
-        }}>Apply</button>
+        }}>Done</button></div>
       </Modal>}
       {!paused && modal && (
         <DirectoryFrame close={close} onKeyDown={e=>{
