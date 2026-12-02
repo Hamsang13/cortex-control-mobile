@@ -4,6 +4,8 @@
 
 Cortex Remote is an unofficial browser editor for Neural DSP Quad Cortex presets, scenes and effects. Connect the Quad Cortex to a host over USB, then open the remote on a phone, tablet or computer on the local network.
 
+See the [v0.1.0 (BETA) release](https://github.com/Hamsang13/cortex-control-mobile/releases/tag/v0.1.0) for changes and the signed update ZIP.
+
 ## Screenshots
 
 **Grid and parameter editor** — Select a block to adjust its effect parameters below the grid.

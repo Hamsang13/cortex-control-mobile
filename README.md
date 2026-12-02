@@ -4,6 +4,8 @@
 
 스마트폰·태블릿·PC의 브라우저에서 Neural DSP Quad Cortex의 프리셋, 씬, 이펙트를 편집하는 비공식 리모트입니다. 쿼코는 USB로 호스트에 연결하고, 브라우저는 로컬 네트워크로 호스트에 접속합니다.
 
+[v0.1.0 (BETA) 릴리스](https://github.com/Hamsang13/cortex-control-mobile/releases/tag/v0.1.0)에서 변경 내용과 서명된 업데이트 ZIP을 확인할 수 있습니다.
+
 ## 화면 예시
 
 **그리드와 파라미터 에디터** — 블록을 선택하면 그 아래에서 이펙트 값을 조절할 수 있습니다.
