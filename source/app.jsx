@@ -2286,7 +2286,8 @@ function App() {
       const bounds=cell.getBoundingClientRect();
       const x=ev.clientX-bounds.left-tile.offsetLeft;
       const y=ev.clientY-bounds.top-tile.offsetTop;
-      if(x<0 || x>tile.offsetWidth || y<0 || y>tile.offsetHeight)return null;
+      const horizontalTolerance=3;
+      if(x < -horizontalTolerance || x > tile.offsetWidth+horizontalTolerance || y<0 || y>tile.offsetHeight)return null;
       return x<tile.offsetWidth/2?"before":"after";
     }
     function preview(ev,cell) {
@@ -2862,7 +2863,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.12</span>
+        <span className="foot-version">Cortec Remote v0.11.13</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
