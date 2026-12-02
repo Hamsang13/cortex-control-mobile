@@ -23,6 +23,8 @@ You need a **Pi Zero 2 W/WH**, an 8 GB or larger microSD card, a card reader, a 
 3. Join **Cortex-Remote-Setup** from your phone, tablet or computer using **CortexSetup1**. If setup does not open automatically, visit `http://10.42.0.1:8765/`.
 4. Save your private hotspot name and password, then join the new network. Tap **Open Cortex Remote** and bookmark the address. First boot and local control work without internet access or SSH.
 
+The first boot runs the app version included in the SD image. Open **Settings → Remote Device → Online App Update** to install the latest version. If the device is offline, download the [latest signed update ZIP](https://raw.githubusercontent.com/Hamsang13/cortex-control-mobile/pi-updates/update.zip) beforehand and select it under **Offline App Update**.
+
 ## Use and update
 
 - **Play and edit** — Load a preset in Directory and use A–H to select a scene. Tap a block in Grid to edit its parameters. An asterisk beside the preset name marks unsaved changes. Tap the disk button to save to the current slot.

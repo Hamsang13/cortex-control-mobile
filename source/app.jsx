@@ -53,7 +53,7 @@ function family(name = "") {
 }
 import pluginNames from "./plugin-names.json";
 const gridPluginLabels = {1:"NAM",3:"PLI",4:"PAR",5:"NOL",9:"WON",10:"GOJ",11:"SLO",12:"HEN",13:"PET",15:"RAB",20:"MIS",21:"MAY"};
-const captureIconByDevice = {1:"amp", 2:"amp", 3:"captureAmpCab", 5:"capturePedal", 6:"capturePedal", 7:"compressor", 8:"capturePedal"};
+const captureIconByDevice = {1:"captureAmp", 2:"captureCombo", 3:"captureAmpCab", 5:"capturePedal", 6:"captureFuzz", 7:"captureCompressor", 8:"captureOverdrive"};
 function Icon({ category, name = "", plugin, captureDevice, rail = false, selected = false }) {
   const map = {
     plugins: "plugin",
@@ -71,7 +71,7 @@ function Icon({ category, name = "", plugin, captureDevice, rail = false, select
       : /bit[ -]?crush/i.test(name)
         ? "bitcrusher"
         : null;
-  const key = captureIconByDevice[captureDevice] || special || map[cat] || cat;
+  const key = captureIconByDevice[captureDevice] || (cat === "neural capture" ? "capture" : special || map[cat] || cat);
   const source =
     icons[key + (rail ? "Rail" : plugin ? "Plugin" : "")] ||
     icons[key] ||
@@ -2258,6 +2258,7 @@ function App() {
         x: ev.clientX,
         y: ev.clientY,
         category: src.category,
+        captureDevice: src.capture ? src.device ?? captureDevices.get(src.capture) : undefined,
         cell: target(ev)?.dataset.cell,
       });
     }
@@ -2364,15 +2365,8 @@ function App() {
         if (e.detail === 0) placeModel(m,picked,true);
       }}
     >
-      {m.capture ? (
-        m.pinned && (
-          <span className="pin" aria-label="Pinned">
-            ◆
-          </span>
-        )
-      ) : (
-        <Icon category={m.category} name={m.name} plugin={m.plugin} />
-      )}
+      <Icon category={m.category} name={m.name} plugin={m.plugin} captureDevice={m.capture ? m.device : undefined} />
+      {m.capture && m.pinned && <span className="pin" aria-label="Pinned">&#9670;</span>}
       <span>
         {m.name}
         {features.listOrigin && <ListOrigin model={m} factoryOrigins={factoryOrigins}/>}
@@ -2777,7 +2771,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.6</span>
+        <span className="foot-version">Cortec Remote v0.11.7</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
@@ -2787,7 +2781,7 @@ function App() {
       </footer>
       {drag && (
         <div className="ghost" style={{ left: drag.x, top: drag.y }}>
-          <Icon category={drag.category} />
+          <Icon category={drag.category} captureDevice={drag.captureDevice} />
         </div>
       )}
       {syncingPlugins && <div className="shade"><section className="dialog plugin-progress" role="dialog" aria-modal="true" aria-labelledby="plugin-progress-title">
@@ -2838,7 +2832,7 @@ function App() {
             <button className="directory-close" onClick={close} aria-label="Directory 닫기">×</button></div>
           {directoryError && <button onClick={refreshDirectory}>{t(directoryError)} · {t("다시 읽기")}</button>}
           {directoryTab==="Captures" ? <CaptureBrowser t={t} layout={captureLayout} captures={captures} error={captureError}
-            retry={part=>readCaptures(true,part)} render={m=><div className="entry" key={m.capture}>{m.name} <small>{m.author}</small></div>}/>
+            retry={part=>readCaptures(true,part)} render={m=><div className="entry" key={m.capture}><Icon category={m.category} captureDevice={m.device}/>{m.name} <small>{m.author}</small></div>}/>
           :directoryTab==="IRs" ? <div>{irRows.filter(ir=>ir.name.toLowerCase().includes(search.toLowerCase())).map(ir=><div className="entry" key={ir.key}>{ir.name}</div>)}</div>
           :<>
           {saveDraft && writableFolder && <div className="directory-save-as">
