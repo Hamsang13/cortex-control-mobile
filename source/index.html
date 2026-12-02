@@ -1071,7 +1071,7 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
 .route-output-meter .signal-track {width:100%;height:4px}
 .route-output-meter output {bottom:22px}
 @media (max-width:599px) and (orientation:portrait) {
-  .panel .parameter-page {grid-template-columns:repeat(3,minmax(0,1fr));touch-action:none;user-select:none;-webkit-user-select:none}
+  .panel .parameter-page {grid-template-columns:repeat(5,minmax(0,1fr));touch-action:none;user-select:none;-webkit-user-select:none}
   .parameter-page[data-paged] {grid-auto-rows:68px}
   .parameter-page .param {height:68px;min-width:0;padding:5px;overflow:hidden}
   .parameter-page .param:disabled {pointer-events:none}
@@ -1428,6 +1428,15 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
 .mode-foot-display b{height:24px;border:1px solid #5a5a5a;border-radius:3px}.mode-foot-preview .mode-foot-display i,.mode-foot-preview em{display:block;width:6px;height:6px;border:1px solid #666;border-radius:50%;background:transparent}
 .mode-card-wrap{position:relative}.mode-cycle-cards .remove-mode-card{position:absolute;top:-9px;right:-8px;min-width:22px;min-height:22px;padding:0;border-radius:50%;cursor:pointer;background:#646464}
 .mode-add-options{text-align:center;margin:16px auto}.mode-add-options summary{display:inline-block;cursor:pointer;padding:8px 14px;border-radius:6px;background:#363636;list-style:none}.mode-add-options div{display:flex;justify-content:center;gap:8px;margin-top:8px}
+.panel .parameter-page{grid-template-columns:repeat(5,minmax(0,1fr));grid-template-rows:repeat(2,minmax(99px,auto))}
+@media(max-width:599px) and (orientation:portrait){.panel .parameter-page{grid-template-rows:repeat(2,minmax(68px,auto))}}
+
+.board .tile{transform:translateX(var(--preview-shift,0px));transition:transform .14s ease-out,opacity .12s}
+.board .grid-move-preview .tile{pointer-events:none}
+.board .tile[data-drag-source=true]{opacity:.25}
+.board .cell.drop-blocked{background:#70282855}
+@media(prefers-reduced-motion:reduce){.board .tile{transition:none}}
+.grid-capture-mark{position:absolute;left:0;bottom:0;display:grid;place-items:center;width:clamp(13px,1.55vw,17px);aspect-ratio:1;transform:translate(-16%,16%);border-radius:4px;background:#121212;pointer-events:none;z-index:1}.grid-capture-mark img{width:100%;height:100%;display:block}
 </style>
   </head>
   <body>

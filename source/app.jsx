@@ -2232,7 +2232,7 @@ function App() {
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d={paramsOpen?"m3 6 5 5 5-5":"m3 10 5-5 5 5"} fill="none" stroke="currentColor" strokeWidth="1.6"/></svg>
   </button>;
   const powerButton = active && <><BlockPower key={[s.identity,active.row,active.col,active.model].join("-")} block={active} scene={s.scene} disabled={paused} action={(action)=>queueEditorEdit(action,{})}/>{editorToggle}</>;
-  const perPage=compactParams?6:10;
+  const perPage=10;
   let displayedParams=active?.params;
   if(active?.model===18007){
     const mode=active.params.find(p=>p.index===2);
@@ -2241,8 +2241,8 @@ function App() {
     const hidden=chromatic?[7,11]:[20,21];
     displayedParams=active.params.filter(p=>!hidden.includes(p.index));
   }
-  const panelSlots=displayedParams?.flatMap(p=>[...Array(compactParams?0:p.leadingSpaces||0).fill(null),p])??[];
-  const pageCount=active?.model===26003 ? 1 : looperSelected ? 2 : Math.ceil(panelSlots.length/perPage);
+  const panelSlots=displayedParams?.flatMap(p=>[...Array(p.leadingSpaces||0).fill(null),p])??[];
+  const pageCount=looperSelected ? 2 : Math.ceil(panelSlots.length/perPage);
   const shownPage=Math.min(page,Math.max(0,pageCount-1));
   const [copied,setCopied]=useState(null);
   const canPaste=copied && copied.session===s?.usbSession;
@@ -2277,6 +2277,26 @@ function App() {
         .elementFromPoint(ev.clientX, ev.clientY)
         ?.closest("[data-cell]");
     }
+    function dropSide(ev,cell) {
+      const bounds=cell.getBoundingClientRect();
+      return ev.clientX < bounds.left+bounds.width/2 ? "before" : "after";
+    }
+    function preview(ev,cell) {
+      if(!cell || src.row==null)return {};
+      const [row,col]=cell.dataset.cell.split(":").map(Number);
+      if(!at(row,col) || (row===src.row && col===src.col))return {};
+      const side=dropSide(ev,cell);
+      const holes=Array.from({length:8},(_,slot)=>slot).filter(slot=>!at(row,slot) &&
+        !(row===src.row && src.col>=Math.min(col,slot) && src.col<=Math.max(col,slot)));
+      const penalty=slot=>Number(side==="before"?slot<col:slot>col);
+      holes.sort((a,b)=>penalty(a)-penalty(b)||Math.abs(a-col)-Math.abs(b-col));
+      if(!holes.length)return {blocked:true};
+      const hole=holes[0], direction=hole<col?-1:1;
+      const shifts={};
+      const width=cell.getBoundingClientRect().width;
+      for(let slot=col;slot!==hole;slot+=direction)shifts[row+":"+slot]=direction*width;
+      return {shifts};
+    }
     function move(ev) {
       if (ev.pointerId !== g.id) return;
       const dx = ev.clientX - g.x,
@@ -2287,12 +2307,15 @@ function App() {
         if (window.matchMedia(phoneEditorQuery).matches) setLibraryOpen(false);
       }
       g.moved = true;
+      const cell=target(ev);
       D({
         x: ev.clientX,
         y: ev.clientY,
         category: src.category,
         captureDevice: src.capture ? src.device ?? captureDevices.get(src.capture) : undefined,
-        cell: target(ev)?.dataset.cell,
+        cell: cell?.dataset.cell,
+        source: src.row==null?null:src.row+":"+src.col,
+        ...preview(ev,cell),
       });
     }
     function stop(ev) {
@@ -2317,7 +2340,8 @@ function App() {
         else if (src.row !== row || src.col !== col)
           remember(
             "move",
-            { row: src.row, col: src.col, toRow: row, toCol: col },
+            { row: src.row, col: src.col, toRow: row, toCol: col,
+              side: dropSide(ev,cell) },
             () => {
               P({ row, col });
               reveal(src);
@@ -2399,7 +2423,9 @@ function App() {
       }}
     >
       <Icon category={m.category} name={m.name} plugin={m.plugin} captureDevice={m.capture ? m.device : undefined} />
-      {m.capture && m.pinned && <span className="pin" aria-label="Pinned">&#9670;</span>}
+      {m.capture && m.pinned && <svg className="pin" role="img" aria-label="Pinned" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        <path d="m9 2 5 5-2 .7-2 2v2L4.3 6h2l2-2L9 2ZM7 9l-4 4"/>
+      </svg>}
       <span>
         {m.name}
         {features.listOrigin && <ListOrigin model={m} factoryOrigins={factoryOrigins}/>}
@@ -2647,9 +2673,9 @@ function App() {
                               if (e.target === e.currentTarget) select(row, col);
                             }}
                             className={
-                              "cell " +
+                              "cell " + (drag?.source ? "grid-move-preview " : "") +
                               (selected ? "target " : "") +
-                              (drag?.cell === cell ? "drop" : "")
+                              (drag?.cell === cell ? drag.blocked ? "drop-blocked" : "drop" : "")
                             }
                           >
                             {b ? (
@@ -2662,6 +2688,8 @@ function App() {
                                   }
                                   title={overlay && Number.isFinite(cpu?.columns?.[row]?.[col])
                                     ? b.name+" · CPU "+cpu.columns[row][col].toFixed(1)+"%" : b.name}
+                                  data-drag-source={drag?.source===cell}
+                                  style={{"--preview-shift":(drag?.shifts?.[cell]??0)+"px"}}
                                   data-muted-block={Boolean(b.muteBypass && b.bypass[s.scene])}
                                   aria-label={productName ? b.name + " ? " + productName : b.name}
                                   aria-pressed={selected}
@@ -2680,6 +2708,8 @@ function App() {
                                     name={b.name}
                                     plugin={plugin}
                                   />
+                                  {(b.capture || [14000,14001].includes(b.model)) && <span className="grid-capture-mark"
+                                    role="img" aria-label="Neural Capture" title="Neural Capture"><img alt="" draggable={false} src={icons.capture}/></span>}
                                   {Boolean(plugin) && <span className="grid-plugin-label" title={productName} style={{backgroundColor:style(b.category)[2]}}>{gridPluginLabels[plugin] || "PLG"}</span>}
                                 </button>
                                 <button
@@ -2740,7 +2770,7 @@ function App() {
                       onClick={()=>blockMenuRef.current?.openPresets()}>
                       {active.name}{active.legacy && " (Legacy)"}
                     </button></span>
-                    {pageCount>1 && active.model!==26003 && Array.from(
+                    {pageCount>1 && Array.from(
                       { length: pageCount },
                       (_, i) => (
                         <button
@@ -2759,7 +2789,7 @@ function App() {
                   <ParameterPage key={[s.identity,active.row,active.col,active.model].join("-")}
                     compact={compactParams} multiple={pageCount>1} muted={active.bypass[s.scene]}
                     turn={delta=>G(Math.max(0,Math.min(pageCount-1,shownPage+delta)))}>
-                    {(active.model===26003 ? active.params : looperSelected ? active.params.filter(p=>shownPage ? p.index>=13 : p.index<13) : panelSlots.slice(shownPage*perPage,(shownPage+1)*perPage)).map((p,i) => p==null?<div key={"space-"+i} aria-hidden="true"/>: (
+                    {(looperSelected ? active.params.filter(p=>shownPage ? p.index>=13 : p.index<13) : panelSlots.slice(shownPage*perPage,(shownPage+1)*perPage)).map((p,i) => p==null?<div key={"space-"+i} aria-hidden="true"/>: (
                       <BlockParameter
                         key={[
                           s.identity,
@@ -2806,7 +2836,7 @@ function App() {
         <button className="foot-gig" aria-pressed={gig} onClick={() => showGig(!gig)}>
           GIG VIEW
         </button>
-        <span className="foot-version">Cortec Remote v0.11.9</span>
+        <span className="foot-version">Cortec Remote v0.11.10</span>
         {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());

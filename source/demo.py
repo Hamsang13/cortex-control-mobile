@@ -358,17 +358,11 @@ class Demo:
                 elif a == "delete":
                     g["blocks"].remove(b)
                 elif a == "move":
-                    other = next(
-                        (
-                            x
-                            for x in g["blocks"]
-                            if (x["row"], x["col"]) == (d["toRow"], d["toCol"])
-                        ),
-                        None,
-                    )
-                    if other:
-                        raise ValueError("Destination occupied")
-                    b.update(row=d["toRow"], col=d["toCol"])
+                    from editor import block_move_steps
+                    for origin, destination in block_move_steps(
+                            g["blocks"], (row, col), (d["toRow"], d["toCol"]), d.get("side")):
+                        moving = next(x for x in g["blocks"] if (x["row"], x["col"]) == origin)
+                        moving.update(row=destination[0], col=destination[1])
                 elif a == "mute-mode":
                     b["muteBypass"] = d["value"]
                 elif a == "bypass-assign":

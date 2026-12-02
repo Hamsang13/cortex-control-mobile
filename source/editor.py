@@ -11,6 +11,30 @@ from time import monotonic as clock_seconds
 import xml.etree.ElementTree as ET
 
 
+def block_move_steps(blocks, source, target, side=None):
+    """Plan insertion moves whose destinations are all empty when executed."""
+    if source == target:
+        return []
+    occupied = {(block["row"], block["col"]) for block in blocks}
+    if source not in occupied:
+        raise ValueError("Empty source slot")
+    row, col = target
+    if target not in occupied:
+        return [(source, target)]
+    holes = [slot for slot in range(8)
+             if (row, slot) not in occupied
+             and not (source[0] == row and min(col, slot) <= source[1] <= max(col, slot))]
+    if not holes:
+        raise ValueError("No free slot to insert the block in this row")
+    hole = min(holes, key=lambda slot: (
+        side == "before" and slot < col or side == "after" and slot > col,
+        abs(slot - col),
+    ))
+    step = 1 if hole < col else -1
+    moves = [((row, dest + step), (row, dest)) for dest in range(hole, col, step)]
+    return moves + [(source, target)]
+
+
 def capture_model(version):
     return 14001 if str(version) == "2" else 14000
 
@@ -1381,7 +1405,29 @@ class Editor:
         if not block:
             raise ValueError("Empty slot")
         if action == "move":
-            q.move_block(row, col, integer(d, "toRow", 0, 3), integer(d, "toCol", 0, 7))
+            from time import sleep
+            target = integer(d, "toRow", 0, 3), integer(d, "toCol", 0, 7)
+            steps = block_move_steps(state["blocks"], (row, col), target, d.get("side"))
+            current = state
+            for origin, destination in steps:
+                cells = {(b["row"], b["col"]): b for b in current["blocks"]}
+                if destination in cells or origin not in cells:
+                    raise ValueError("Grid changed during insertion")
+                moved = cells[origin]
+                q.move_block(*origin, *destination)
+                deadline = clock_seconds() + 1
+                while True:
+                    current = self.snapshot()
+                    if (current["identity"], current["scene"]) != (state["identity"], state["scene"]):
+                        raise ValueError("Preset or scene changed during insertion")
+                    cells = {(b["row"], b["col"]): b for b in current["blocks"]}
+                    placed = cells.get(destination)
+                    if origin not in cells and placed and all(
+                            placed.get(key) == moved.get(key) for key in ("model", "capture")):
+                        break
+                    if clock_seconds() >= deadline:
+                        raise ValueError("Device did not confirm the block move")
+                    sleep(.05)
         elif action == "delete":
             q.remove_block(row, col)
         elif action == "ir-select":
