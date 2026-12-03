@@ -156,14 +156,29 @@ function ExternalWifiForm({api, busy, ownSsid, currentSsid, join, t}) {
   const [selected,setSelected]=useState(""), [manual,setManual]=useState(false);
   const [typed,setTyped]=useState(""), [password,setPassword]=useState("");
   useEffect(()=>{
-    let active=true;
+    let active=true, retryTimer;
     setScan(previous=>({...previous,phase:"loading"}));
-    api("external-wifi",{action:"scan"}).then(({ssids})=>{
-      if (!active) return;
-      const names=[...new Set(ssids.filter(name=>typeof name==="string" && name && name!==ownSsid && name!==currentSsid))];
-      setScan({phase:"ready",names});
-    }).catch(()=>{if(active)setScan(previous=>({...previous,phase:"failed"}))});
-    return ()=>{active=false};
+    async function search(retry){
+      try{
+        const {ssids}=await api("external-wifi",{action:"scan"});
+        if(!active)return;
+        const names=[...new Set(ssids.filter(name=>typeof name==="string" && name && name!==ownSsid && name!==currentSsid))];
+        if(names.length || !retry){
+          setScan({phase:"ready",names});
+          return;
+        }
+      }catch{
+        if(!active)return;
+        if(!retry){
+          setScan(previous=>({...previous,phase:"failed"}));
+          return;
+        }
+      }
+      // The uplink interface may still be starting when the first scan runs.
+      retryTimer=setTimeout(()=>search(false),1200);
+    }
+    search(true);
+    return ()=>{active=false;clearTimeout(retryTimer)};
   },[api,attempt,ownSsid,currentSsid]);
   const names=scan.names;
   const ssid=manual?typed:selected;
