@@ -221,8 +221,8 @@ document.querySelector('#confirm-open').onclick=()=>{{
         wifi_details = copy_controls(cfg["wifi"], "wifiPassword") if cfg["wifi"] else f'<p>{label("This Wi-Fi has no password.","이 Wi-Fi에는 비밀번호가 없습니다.")}</p>'
         self.page(f'<h1>{label("Settings saved", "설정을 저장했습니다")}</h1>'
                   f'<p>{instruction}</p>'
-                  f'<p>{label("The setup hotspot will remain available briefly while you copy these details.",
-                              "주소와 암호를 복사할 수 있도록 초기 Wi-Fi가 잠시 더 열려 있습니다.")}</p>'
+                  f'<p>{label("The setup Wi-Fi stays open for 20 seconds so you can copy these details. Switching typically takes about 20–40 seconds after saving. If the new network does not appear, check the Wi-Fi list again.",
+                              "아래 정보를 복사할 수 있도록 초기 Wi-Fi가 20초 동안 열려 있습니다. 새 Wi-Fi가 보이기까지는 저장 후 약 20~40초가 걸릴 수 있습니다. 보이지 않으면 Wi-Fi 목록을 다시 확인하세요.")}</p>'
                   + wifi_details + copy_controls(remote) + home_screen_controls() + f'<a href="{remote}">{label("Open Cortex Remote","Cortex Remote 열기")}</a>'
                   + f'<p>{label("Manual address","수동 접속 주소")} <a href="{URL}/{fragment}">{URL}/</a></p>',
                   language=cfg["language"])
