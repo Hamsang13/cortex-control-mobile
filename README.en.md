@@ -24,8 +24,8 @@ You need a **Pi Zero 2 W/WH**, an 8 GB or larger microSD card, a card reader, a 
 
 1. Download the `.img.xz` from the [v0.1.0 (BETA) release](https://github.com/Hamsang13/cortex-control-mobile/releases/tag/v0.1.0). On macOS or Windows, choose **Use custom** in Raspberry Pi Imager and skip OS customization. **Writing the image erases the selected card.** Outside Korea, set your country code in `cortex-country.txt` on the boot partition before first boot.
 2. Power the Pi through **PWR IN**. Power on the Quad Cortex and connect its USB-B port to the Pi port marked **USB**.
-3. Join **Cortex-Remote-Setup** from your phone, tablet or computer using **CortexSetup1**. If setup does not open automatically, visit `http://10.42.0.1:8765/`.
-4. Save your private hotspot name and password, then join the new network. Tap **Open Cortex Remote** and bookmark the address. First boot and local control work without internet access or SSH.
+3. Join the open **Cortex Remote** network from your phone, tablet or computer. If setup does not open automatically, visit `http://10.42.0.1:8765/`.
+4. Save your private hotspot name and password, then join the new network. Tap **Open Cortex Remote** and bookmark the address. First boot and local control work without internet access or SSH. On iPhone and iPad, tap **Add to Home Screen** for instructions, then add the remote from Safari’s Share menu.
 
 The first boot runs the app version included in the SD image. Open **Settings → Remote Device → Online App Update** to install the latest version. If the device is offline, download the [latest signed update ZIP](https://raw.githubusercontent.com/Hamsang13/cortex-control-mobile/pi-updates/update.zip) beforehand and select it under **Offline App Update**.
 

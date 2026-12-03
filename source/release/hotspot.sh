@@ -44,7 +44,10 @@ else:
 PYRESET
     rm -f "$sd_marker" "$request"
 fi
-if [[ ! -f "$app/pi-settings.json" ]]; then
+config="$app/pi-settings.json"
+recovery="$app/.network-recovery.json"
+enrolled=false
+if [[ ! -f "$config" ]]; then
     country=KR
     if [[ -f /boot/firmware/cortex-country.txt ]]; then country=$(tr -d '[:space:]' < /boot/firmware/cortex-country.txt); fi
     [[ $country =~ ^[A-Z]{2}$ ]]
@@ -53,12 +56,32 @@ if [[ ! -f "$app/pi-settings.json" ]]; then
     nmcli radio wifi on
     # Wait for the hardware and NetworkManager to enumerate wlan0 on cold boot.
     for _ in {1..60}; do nmcli device show wlan0 >/dev/null 2>&1 && break; sleep 1; done
-    if ! nmcli connection show "$profile" >/dev/null 2>&1; then
-        nmcli connection add type wifi ifname wlan0 con-name "$profile" ssid Cortex-Remote-Setup connection.autoconnect no
+    setup_profile=Cortex-Remote-Enrollment
+    if nmcli connection show id "$setup_profile" >/dev/null 2>&1; then
+        nmcli connection delete id "$setup_profile"
     fi
-    nmcli connection modify "$profile" wifi.ssid Cortex-Remote-Setup wifi.mode ap wifi.band bg wifi.channel 6 wifi-sec.key-mgmt wpa-psk wifi-sec.psk CortexSetup1 ipv4.method shared ipv4.addresses 10.42.0.1/24 ipv6.method disabled connection.autoconnect-priority 999 connection.autoconnect yes
-    nmcli connection up "$profile"
+    nmcli connection add type wifi ifname wlan0 con-name "$setup_profile" ssid "Cortex Remote"         connection.autoconnect no wifi.mode ap wifi.band bg wifi.channel 6         ipv4.method shared ipv4.addresses 10.42.0.1/24 ipv6.method disabled
+    nmcli connection up id "$setup_profile"
     runuser -u "$account" -- /usr/bin/python3 -Es "$runtime/firstboot.py" "$app/pi-settings.json"
-    sleep 2
+    enrolled=true
+    sleep 20
+    nmcli connection delete id "$setup_profile"
 fi
-/usr/bin/python3 -I "$runtime/pi_settings.py" apply "$app/pi-settings.json"
+apply_hotspot() {
+    /usr/bin/python3 -I "$runtime/pi_settings.py" apply "$config"
+}
+if apply_hotspot; then
+    if [[ -f "$recovery" ]]; then runuser -u "$account" -- rm -f -- "$recovery"; fi
+    exit 0
+fi
+if [[ -f "$recovery" ]]; then
+    echo "New hotspot could not start; restoring the previous Wi-Fi settings." >&2
+    install -m 0600 -o "$account" -g "$(id -gn "$account")" "$recovery" "$config"
+    if apply_hotspot; then
+        runuser -u "$account" -- rm -f -- "$recovery"
+        exit 0
+    fi
+    enrolled=true
+fi
+if [[ "$enrolled" == true ]]; then runuser -u "$account" -- rm -f -- "$config"; fi
+exit 1

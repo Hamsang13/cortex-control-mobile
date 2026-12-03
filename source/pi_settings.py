@@ -18,7 +18,7 @@ PROFILE = "QC-Pedalboard"
 
 
 def remote_url(config):
-    return f"http://{socket.gethostname().lower()}.local:{address(config['url'])[1]}"
+    return f"http://{config.get('hostname') or socket.gethostname().lower()}.local:{address(config['url'])[1]}"
 
 
 class BrowserRegistry:
@@ -192,7 +192,7 @@ def validate(config):
     ssid, wifi, key = (config[k] for k in ("ssid", "wifi", "key"))
     if not ssid.strip() or not ssid.isprintable() or len(ssid.encode()) > 32:
         raise ValueError("Wi-Fi 이름은 1~32바이트로 입력하세요.")
-    if not re.fullmatch(r"[ -~]{8,63}", wifi):
+    if wifi != "" and not re.fullmatch(r"[ -~]{8,63}", wifi):
         raise ValueError("Wi-Fi 비밀번호는 영문·숫자·기호 8~63자로 입력하세요.")
     if not re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", key):
         raise ValueError("접속 키는 영문·숫자·밑줄·하이픈 16~128자로 입력하세요.")
@@ -283,15 +283,32 @@ def apply_network(config):
         subprocess.run(["/usr/bin/hostnamectl", "set-hostname", validate_hostname(config["hostname"])], check=True)
     run = lambda args, **kw: subprocess.run(["/usr/bin/nmcli", *args], check=True,
                                             stderr=subprocess.DEVNULL, **kw)
-    run(["connection", "modify", PROFILE,
-         "802-11-wireless.ssid", config["ssid"],
-         "802-11-wireless-security.psk", config["wifi"],
-         "ipv4.addresses", ip + "/24"], stdout=subprocess.DEVNULL)
+    fields = ["wifi.ssid", config["ssid"], "ipv4.addresses", ip + "/24"]
+    security = ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", config["wifi"]] if config["wifi"] else []
+    def profile_value(field):
+        result = subprocess.run(["/usr/bin/nmcli", "-g", field, "connection", "show", "id", PROFILE],
+                                capture_output=True, text=True)
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    existing = profile_value("connection.uuid")
+    protected = profile_value("802-11-wireless-security.key-mgmt") not in ("", "--", "none")
+    replaced_active = False
+    if existing and protected != bool(security):
+        replaced_active = profile_value("GENERAL.STATE") == "activated"
+    if not existing or protected != bool(security):
+        run(["connection", "add", "type", "wifi", "ifname", "wlan0", "con-name", PROFILE,
+             "wifi.mode", "ap", "wifi.band", "bg", "wifi.channel", "6",
+             "ipv4.method", "shared", "ipv6.method", "disabled",
+             "connection.autoconnect-priority", "999", *fields, *security], stdout=subprocess.DEVNULL)
+        if existing:
+            run(["connection", "delete", "uuid", existing], stdout=subprocess.DEVNULL)
+    else:
+        run(["connection", "modify", "uuid", existing, *fields, *security], stdout=subprocess.DEVNULL)
     # Re-activate on boot so NetworkManager uses the stored credentials.
     # A live upgrade over a different Wi-Fi connection can finish in place.
     active = run(["-g", "GENERAL.CONNECTION", "device", "show", "wlan0"],
                  stdout=subprocess.PIPE, text=True).stdout.strip()
-    if active in ("", "--", PROFILE):
+    if replaced_active or active in ("", "--", PROFILE):
         run(["connection", "up", PROFILE], stdout=subprocess.DEVNULL)
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pi_settings import hotspot_ip
-from firstboot import Setup, label, copy_controls
+from firstboot import Setup, label, copy_controls, home_screen_controls
 
 STATE = Path("/var/lib/cortex-welcome")
 PROBE = "captive.apple.com"
@@ -38,7 +38,7 @@ class Welcome(Setup):
         host = self.headers.get("Host", "").lower().removesuffix(":80")
         pref = self.preference()
         if host == PROBE:
-            if (pref and pref.exists()) or Path("/run/cortex-network/sharing").exists():
+            if self.server.config.exists() and ((pref and pref.exists()) or Path("/run/cortex-network/sharing").exists()):
                 data = SUCCESS.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
@@ -59,6 +59,7 @@ class Welcome(Setup):
         checked = "checked" if pref and pref.exists() else ""
         self.page(f"""<h1>{label("Open Cortex Remote","Cortex Remote 열기")}</h1>
 {copy_controls(base)}
+{home_screen_controls()}
 <p><a id="open" href="{base}">{label("Open remote","리모트 열기")}</a></p>
 <label><input style="display:inline;width:auto" type="checkbox" id="skip" {checked}>
 {label("Skip this screen on future connections","다음 연결부터 이 기기에서 표시하지 않기")}</label>

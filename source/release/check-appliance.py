@@ -102,7 +102,10 @@ def main():
     nonce = re.search('name="proof" value="([^"]+)"',setup)[1]
     status = subprocess.check_output(["nmcli","-g","GENERAL.STATE","device","show","wlan0"],text=True)
     assert status.startswith("100"), status
-    assert subprocess.check_output(["iw","dev","wlan0","info"],text=True).find("ssid Cortex-Remote-Setup")>=0
+    assert subprocess.check_output(["iw","dev","wlan0","info"],text=True).find("ssid Cortex Remote")>=0
+    active = subprocess.check_output(["nmcli","-g","802-11-wireless-security.key-mgmt","connection","show","Cortex-Remote-Enrollment"],text=True).strip()
+    assert active in ("", "--", "none"), active
+    assert b"Add to Home Screen" in setup.encode() and BASE.encode() in setup.encode()
     log("PASS clean boot: NetworkManager wlan0 AP and enrollment portal")
     assert 'name="key"' not in setup
     form = urllib.parse.urlencode(dict(proof=nonce,ssid="Cortex-QA",wifi=secrets.token_hex(8))).encode()

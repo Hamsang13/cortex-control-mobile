@@ -1038,7 +1038,7 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         canonical = remote_url(PI_CONFIG) if PI_CONFIG else ""
         same_origin = bool(canonical and canonical == origin == "http://" + host)
-        direct = bool(PI_CONFIG and hotspot_request(self.connection.getsockname(), self.client_address[0], host, origin))
+        direct = bool(PI_CONFIG.get("wifi") and hotspot_request(self.connection.getsockname(), self.client_address[0], host, origin))
         current = None
         if same_origin and BROWSERS and self.headers.get("Cookie"):
             cookies = SimpleCookie()
