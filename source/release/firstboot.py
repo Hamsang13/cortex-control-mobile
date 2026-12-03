@@ -35,8 +35,12 @@ header select:focus-visible{outline:2px solid #5ce477}
 main{max-width:490px;margin:clamp(24px,8vh,80px) auto 0;padding:24px 24px 32px;background:#1a1a1c;border:1px solid #343436;border-radius:12px}
 h1{font-size:22px;margin:0}p{color:#bcbcbf}form label{display:block;margin:16px 0}
 input,button{font:inherit;width:100%;padding:10px 12px;border-radius:6px}input{display:block;margin-top:5px;background:#111113;color:#eee;border:1px solid #444}
-input:focus-visible,button:focus-visible{outline:2px solid #5ce477}button{cursor:pointer;background:#65e882;border:0;color:#101713;font-weight:650}a{color:#65e882}
+input[hidden]{display:none}input:focus-visible,button:focus-visible{outline:2px solid #5ce477}button{cursor:pointer;background:#65e882;border:0;color:#101713;font-weight:650}a{color:#65e882}
 dialog{max-width:min(390px,90vw);background:#1a1a1c;color:#eee;border:1px solid #444;border-radius:10px}dialog::backdrop{background:#000a}dialog button+button{margin-top:8px}details{margin:14px 0}summary{cursor:pointer;color:#65e882;padding:6px 0}
+.address-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px}
+.address-row input{margin:0;width:clamp(85px,32vw,148px);min-width:0}
+.address-row button{width:auto;margin-left:auto;padding:8px 10px;background:#303034;color:#eee}
+.address-row small{white-space:nowrap;color:#bcbcbf}
 html[lang=en] span[lang=ko],html[lang=ko] span[lang=en]{display:none}
 @media(max-width:540px){main{margin:20px 12px 0;padding:18px 18px 26px}}
 </style><header><strong>Cortex Remote</strong><label title="Language / 언어">
@@ -108,9 +112,12 @@ class Setup(BaseHTTPRequestHandler):
 <form method="post" action="{URL}/" id="setup-form"><input type="hidden" name="proof" value="{self.server.nonce}">
 <label>{label("Wi-Fi name","사용할 Wi-Fi 이름")}<input name="ssid" required maxlength="32" value="Cortex-Remote-{secrets.token_hex(2)}"></label>
 <label>{label("Wi-Fi password","새 Wi-Fi 비밀번호")}<input name="wifi" maxlength="63" autocomplete="new-password"></label>
-<label>{label("Remote address name","리모트 주소 이름")}
-<input name="hostname" value="{hostname}" required maxlength="63" autocapitalize="none" spellcheck="false">
-<small>.local:8765</small></label>
+<label for="hostname">{label("Remote address name (optional)","리모트 주소 이름 (선택)")}</label>
+<div class="address-row"><small>http://</small>
+<input id="hostname" name="hostname" value="{hostname}" data-default-name="{hostname}" maxlength="63" autocapitalize="none" spellcheck="false">
+<small>.local:8765/</small><button type="button" id="copy-preview">{label("Copy","복사")}</button></div>
+<input id="copy-preview-fallback" readonly hidden aria-label="Remote address">
+<small id="copy-preview-status" role="status"></small>
 <input type="hidden" name="open_confirmed" value="0">
 <p>{label("On the new Wi-Fi, open the link shown after saving.", "새 Wi-Fi에 연결한 뒤 저장 완료 화면의 링크를 여세요.")}</p><button>{label("Save and start hotspot","저장하고 개인 핫스팟 시작")}</button></form>
 <dialog id="open-wifi-dialog" aria-labelledby="open-wifi-title">
@@ -122,6 +129,27 @@ class Setup(BaseHTTPRequestHandler):
 <script>
 const setupForm=document.querySelector('#setup-form');
 const confirmDialog=document.querySelector('#open-wifi-dialog');
+document.querySelector('#copy-preview').onclick=async()=>{{
+ const field=setupForm.elements.hostname;
+ const name=(field.value.trim() || field.dataset.defaultName).toLowerCase();
+ const status=document.querySelector('#copy-preview-status');
+ const ko=document.documentElement.lang==='ko';
+ if(!/^[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?$/.test(name)){{
+   status.textContent=ko?'주소 이름은 영문·숫자·하이픈으로 입력하세요.':'Use letters, numbers, and internal hyphens.';
+   return;
+ }}
+ const url='http://'+name+'.local:8765/';
+ let copied=false;
+ try{{if(navigator.clipboard){{await navigator.clipboard.writeText(url);copied=true}}}}catch{{}}
+ if(!copied){{
+   const fallback=document.querySelector('#copy-preview-fallback');
+   fallback.value=url;fallback.hidden=false;fallback.focus();fallback.select();fallback.setSelectionRange(0,url.length);
+   try{{copied=document.execCommand('copy')}}catch{{}}
+   if(copied)fallback.hidden=true;
+ }}
+ status.textContent=copied?(ko?'복사했습니다.':'Copied.'):(ko?'선택한 주소를 길게 눌러 복사하세요.':'Touch and hold the selected address to copy.');
+}};
+
 setupForm.addEventListener('submit', event=>{{
  if(setupForm.elements.wifi.value || setupForm.elements.open_confirmed.value==='1')return;
  event.preventDefault();confirmDialog.showModal();
@@ -169,15 +197,16 @@ document.querySelector('#confirm-open').onclick=()=>{{
                 return self.setup_error("Use 8–63 English letters, numbers, spaces, or symbols for the password.",
                                         "비밀번호는 영문·숫자·공백·기호로 8~63자를 입력하세요.", language)
             try:
-                cfg["hostname"] = validate_hostname(values.get("hostname", [socket.gethostname().lower()])[0].strip().lower())
+                saved = self.server.config.with_name(".network-recovery.json")
+                previous = json.loads(saved.read_text()) if saved.exists() else {}
+                requested = values.get("hostname", [""])[0].strip().lower()
+                cfg["hostname"] = validate_hostname(requested or previous.get("hostname") or socket.gethostname().lower())
             except ValueError:
                 return self.setup_error("Use letters, numbers, and internal hyphens for the address name.",
                                         "주소 이름은 영문·숫자·하이픈으로 입력하세요.", language)
             cfg["language"] = language
             cfg.update(key=secrets.token_urlsafe(18), url=URL, revision=secrets.token_hex(8))
-            saved = self.server.config.with_name(".network-recovery.json")
-            if saved.exists():
-                previous = json.loads(saved.read_text())
+            if previous:
                 cfg = dict(previous, ssid=cfg["ssid"], wifi=cfg["wifi"], url=URL,
                            revision=cfg["revision"], language=cfg["language"], hostname=cfg["hostname"])
             write_config(self.server.config, cfg)
