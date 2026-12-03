@@ -23,7 +23,7 @@ if [[ -f $request || -f $sd_marker ]]; then
             nmcli con delete uuid "$old"
         fi
     fi
-    rm -f "$state"/{preferred,transition,auto-wifi,ap-uuid}
+    rm -f "$state"/{preferred,transition,auto-wifi,ap-uuid,sharing-network.json}
     runuser -u "$account" -- python3 - "$app" "$kind" <<'PYRESET'
 import sys, shutil, re
 from pathlib import Path

@@ -98,7 +98,7 @@ def hotspot_request(local, peer, host, origin):
 def external_wifi(config, data, *, allow_reset=False):
     import socket
     action = data.get("action")
-    if not (allow_reset and action in ("prepare-full","reset-full","reset-network","forget-external")) and action not in ("status", "scan", "confirm", "join", "forget", "offline", "automatic", "share", "stop-sharing"):
+    if not (allow_reset and action in ("prepare-full","reset-full","reset-network","forget-external")) and action not in ("status", "scan", "confirm", "join", "forget", "offline", "automatic", "share", "resume-sharing", "stop-sharing"):
         raise ValueError("지원하지 않는 네트워크 요청입니다.")
     if not config or not Path("/run/cortex-network/control.sock").exists():
         if action == "status":
@@ -284,7 +284,8 @@ def apply_network(config):
     run = lambda args, **kw: subprocess.run(["/usr/bin/nmcli", *args], check=True,
                                             stderr=subprocess.DEVNULL, **kw)
     fields = ["wifi.ssid", config["ssid"], "ipv4.addresses", ip + "/24"]
-    security = ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", config["wifi"]] if config["wifi"] else []
+    security = ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.wps-method", "disabled",
+                "wifi-sec.psk", config["wifi"]] if config["wifi"] else []
     def profile_value(field):
         result = subprocess.run(["/usr/bin/nmcli", "-g", field, "connection", "show", "id", PROFILE],
                                 capture_output=True, text=True)

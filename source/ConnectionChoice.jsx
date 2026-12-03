@@ -207,6 +207,8 @@ export default function ConnectionChoice({api,pi,network,onNetwork,t,language}){
   const phase=network?.phase, connected=phase==="connected", changing=["scheduled","recovering"].includes(phase);
   const endpoint=network?.host&&pi?.url ? "http://"+network.host+":"+new URL(pi.url).port : pi?.url;
   const ko=language==="ko", shared=connected || phase==="scheduled";
+  const autoReconnect=Boolean(network?.autoReconnect);
+  const waiting=autoReconnect && !shared && !changing;
   const label=ko?"인터넷 공유":"Internet sharing";
   async function act(action,ssid,password){
     setBusy(true);setMessage("");
@@ -243,12 +245,15 @@ export default function ConnectionChoice({api,pi,network,onNetwork,t,language}){
       <div className="setting-field"><span>{t("리모트 주소")}</span><code>{endpoint?.replace(/^https?:\/\//,"")||"—"}</code></div>
       {network?.version>=4 ? <>
         <label className="setting-field"><span>{label}</span><button type="button" role="switch" aria-label={label}
-          aria-checked={shared || editing} disabled={busy || changing} onClick={()=>{
+          aria-checked={shared || editing || autoReconnect} disabled={busy || changing} onClick={()=>{
             setMessage("");
-            if(shared)act("stop-sharing");
-            else if(editing){setEditing(false);act("stop-sharing")}
+            if(shared || editing || autoReconnect)act("stop-sharing");
+            else if(network.savedSsid)act("resume-sharing");
             else setEditing(true);
-          }}>{shared || editing?"On":"Off"}</button></label>
+          }}>{shared || editing || autoReconnect?"On":"Off"}</button></label>
+        {waiting && <div className="setting-field"><span role="status">{ko?"저장된 Wi-Fi 대기 중":"Waiting for saved Wi-Fi"} · {network.savedSsid}</span>
+          {!editing && <button type="button" disabled={busy} onClick={()=>setEditing(true)}>{ko?"다른 Wi-Fi 선택":"Choose another Wi-Fi"}</button>}
+        </div>}
         {editing && !shared && !changing && <ExternalWifiForm api={api} t={t} busy={busy} ownSsid={pi?.ssid} join={(ssid,password)=>act("share",ssid,password)}/>}
         {editing && <p>{ko?"채널이 바뀌면 핫스팟이 잠시 재연결될 수 있습니다. 현재 기기는 같은 Wi-Fi에 두세요.":"A channel change may briefly reconnect the hotspot. Keep this device on the same Wi-Fi."}</p>}
         <ResetControls api={api} pi={pi} network={network} language={language} external/>

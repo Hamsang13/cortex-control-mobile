@@ -77,14 +77,27 @@ with socket.socket(socket.AF_UNIX) as s:
     phone("dnsmasq","--conf-file=/dev/null","--port=0","--interface=wlan1",
           "--dhcp-range=192.168.43.20,192.168.43.50,1h","--pid-file=/tmp/qa-dns.pid",
           "--dhcp-leasefile=/tmp/qa-phone.leases")
-    wait(lambda:"QA-Phone" in call("scan").get("ssids", []))
-    assert call("status")["version"] == 5 and call("status")["canReset"]
+    assert "QA-Phone" in call("scan").get("ssids", []), "First scan missed the external Wi-Fi"
+    assert call("status")["version"] == 6 and call("status")["canReset"]
     assert call("share",ssid="QA-Phone",password="testphone123")["phase"]=="scheduled"
     wait(lambda:call("status")["phase"]=="connected")
     assert "ssid Cortex-QA" in subprocess.check_output(["iw","dev","wlan0","info"],text=True)
     assert "SSID: QA-Phone" in subprocess.check_output(["iw","dev","crshare0","link"],text=True)
+    status = call("status")
+    assert status["savedSsid"] == "QA-Phone" and status["autoReconnect"]
+    saved_path = Path("/var/lib/cortex-network/sharing-network.json")
+    assert saved_path.stat().st_mode & 0o077 == 0
+    assert "testphone123" not in saved_path.read_text()
+    run("systemctl","restart","cortex-network")
+    wait(lambda:call("status")["phase"]=="connected")
     call("stop-sharing")
     wait(lambda:call("status")["phase"]=="idle")
+    assert call("status")["savedSsid"] == "QA-Phone" and not call("status")["autoReconnect"]
+    call("resume-sharing")
+    wait(lambda:call("status")["phase"]=="connected")
+    call("forget-external")
+    wait(lambda:call("status")["phase"]=="idle")
+    assert not call("status")["savedSsid"] and not saved_path.exists()
     assert "ssid Cortex-QA" in subprocess.check_output(["iw","dev","wlan0","info"],text=True)
     call("share",ssid="QA-Phone",password="incorrect-key")
     wait(lambda:call("status")["phase"]=="idle")
@@ -119,7 +132,11 @@ def main():
     wait(lambda:api("update-status")["available"])
     assert "ssid Cortex-QA" in subprocess.check_output(["iw","dev","wlan0","info"],text=True)
     assert expected_label in get("/app.js")
-    log("PASS private AP, authenticated app, offline first boot")
+    wps = subprocess.check_output([
+        "nmcli", "-g", "802-11-wireless-security.wps-method", "connection", "show", "QC-Pedalboard",
+    ], text=True).strip()
+    assert wps in ("0x1", "1", "disabled", "1 (disabled)"), wps
+    log("PASS private AP, WPS disabled, authenticated app, offline first boot")
     saved=CONFIG.read_bytes()
     cache=DATA/".device-library"/"qa-sentinel"
     cache.parent.mkdir(exist_ok=True)

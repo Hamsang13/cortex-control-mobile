@@ -16,6 +16,6 @@ profile=QC-Pedalboard
 if ! sudo nmcli connection show "$profile" >/dev/null 2>&1; then
     sudo nmcli connection add type wifi ifname wlan0 con-name "$profile" ssid "$profile" connection.autoconnect no
 fi
-sudo nmcli connection modify "$profile" wifi.mode ap wifi.band bg wifi-sec.key-mgmt wpa-psk ipv4.method shared ipv6.method disabled connection.autoconnect-priority 999 connection.autoconnect yes
+sudo nmcli connection modify "$profile" wifi.mode ap wifi.band bg wifi-sec.key-mgmt wpa-psk wifi-sec.wps-method disabled ipv4.method shared ipv6.method disabled connection.autoconnect-priority 999 connection.autoconnect yes
 sudo bash release/install-runtime.sh "$(id -un)" "$app" live
 python3 pi_settings.py show "$app/pi-settings.json"

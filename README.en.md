@@ -32,7 +32,7 @@ The first boot runs the app version included in the SD image. Open **Settings �
 ## Use and update
 
 - **Play and edit** — Load a preset in Directory and use A–H to select a scene. Tap a block in Grid to edit its parameters. An asterisk beside the preset name marks unsaved changes. Tap the disk button to save to the current slot.
-- **Share internet** — Under Settings → Connection method → Device hotspot, enable internet sharing and select an external 2.4 GHz WPA2 network. Keep your browser device on the remote hotspot. A channel change can briefly reconnect it. Sharing is off after reboot.
+- **Share internet** — Under Settings → Connection method → Device hotspot, enable internet sharing and select an external 2.4 GHz WPA2 network. Keep your browser device on the remote hotspot. A channel change can briefly reconnect it. The device remembers the last external Wi-Fi that connected successfully. While sharing is enabled, it reconnects when that network is detected, including after a reboot.
 - **Update** — Open the remote device settings to check for an online update or apply a previously downloaded signed update ZIP. Settings and caches are preserved. Existing images need a [one-time network service update](source/release/README.md#인터넷-공유) to enable sharing and reset controls.
 
 On the private Pi hotspot, **Forget external Wi-Fi** removes saved upstream networks while keeping the hotspot. Under device settings, reset the hotspot or use the two-step full reset to erase device settings, keys, browser registrations and caches. The installed app and Quad Cortex presets are preserved. For a forgotten password, power down, create an empty `reset-network.txt` on the SD boot partition, and boot again. Join `Cortex-Remote-Setup` with `CortexSetup1`.

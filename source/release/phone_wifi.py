@@ -19,26 +19,32 @@ UPLINK = "cortex-sharing-uplink"
 CHANNEL_AP = "cortex-sharing-ap"
 PROFILES = Path("/etc/NetworkManager/system-connections")
 SAVED = Path("/var/lib/cortex-network/preferred")
+SHARING_NETWORK = SAVED.with_name("sharing-network.json")
 PENDING = SAVED.with_name("transition")
 LAST_AP = SAVED.with_name("ap-uuid")
 SOCKET = Path("/run/cortex-network/control.sock")
 SHARED = SOCKET.with_name("sharing")
 
 
-def nm(*args):
-    return subprocess.run(["/usr/bin/nmcli", "--wait", "20", *args], check=True,
-                          capture_output=True, text=True, timeout=25).stdout.rstrip("\n")
+def nm(*args, wait=20):
+    return subprocess.run(["/usr/bin/nmcli", "--wait", str(wait), *args], check=True,
+                          capture_output=True, text=True, timeout=wait+5).stdout.rstrip("\n")
 
 
-def profile(ssid, password):
-    slot = UPLINK
+def credentials(ssid, password):
     if not isinstance(ssid, str) or not ssid.isprintable() or not 1 <= len(ssid.encode()) <= 32:
         raise ValueError("Invalid SSID")
     if not isinstance(password, str) or not password.isascii() or not password.isprintable() or not 8 <= len(password) <= 63:
         raise ValueError("Expected an 8–63 character WPA2 password")
-    # Encode the SSID as NetworkManager's byte list. No user text becomes keyfile syntax.
-    octets = "".join(f"{byte};" for byte in ssid.encode())
     key = hashlib.pbkdf2_hmac("sha1", password.encode(), ssid.encode(), 4096, 32).hex()
+    return dict(ssid=ssid, psk=key, enabled=True)
+
+
+def profile(network):
+    slot = UPLINK
+    # Encode the SSID as NetworkManager's byte list. No user text becomes keyfile syntax.
+    octets = "".join(f"{byte};" for byte in network["ssid"].encode())
+    key = network["psk"]
     path = PROFILES / (slot + ".nmconnection")
     tmp = path.with_suffix(".tmp")
     tmp.write_text(f"""[connection]
@@ -76,6 +82,12 @@ class Network:
         self.target = ""
         self.error = ""
         self.deadline = 0
+        self.next_scan = 0
+        self.pending_network = None
+        try:
+            self.saved_network = json.loads(SHARING_NETWORK.read_text())
+        except (OSError, ValueError):
+            self.saved_network = None
         # Older helpers could leave wlan0 connected as a station after an upgrade.
         self.check_legacy = True
 
@@ -87,14 +99,55 @@ class Network:
 
     def scan(self):
         self.radio()
-        listing = nm("-e", "no", "-t", "-f", "CHAN,SSID", "device", "wifi", "list",
-                     "ifname", STA, "--rescan", "yes")
-        channels = {}
-        for row in listing.splitlines():
-            channel, _, name = row.partition(":")
-            if channel.isdigit() and 1 <= int(channel) <= 14 and name:
-                channels.setdefault(name, channel)
-        return channels
+        # The kernel interface is visible before NetworkManager can scan it.
+        for _ in range(12):
+            try:
+                state = nm("-g", "GENERAL.STATE", "device", "show", STA, wait=3).split(maxsplit=1)[0]
+                if state.isdecimal() and 30 <= int(state) <= 100:
+                    break
+            except (IndexError, subprocess.SubprocessError):
+                pass
+            time.sleep(.25)
+        own = nm("-g", "802-11-wireless.ssid", "connection", "show", "id", AP, wait=3)
+        requested = False
+        for attempt in range(4):
+            try:
+                listing = nm("-e", "no", "-t", "-f", "CHAN,SSID", "device", "wifi", "list",
+                             "ifname", STA, "--rescan", "no" if requested else "yes", wait=3)
+                requested = True
+            except subprocess.SubprocessError:
+                if attempt == 3:
+                    raise
+                time.sleep(.75)
+                continue
+            channels = {}
+            for row in listing.splitlines():
+                channel, _, name = row.partition(":")
+                if channel.isdigit() and 1 <= int(channel) <= 14 and name and name != own:
+                    channels.setdefault(name, channel)
+            if channels or attempt == 3:
+                return channels
+            time.sleep(.75)
+
+    def save_network(self, network):
+        temp = SHARING_NETWORK.with_suffix(".tmp")
+        temp.write_text(json.dumps(network))
+        temp.replace(SHARING_NETWORK)
+        self.saved_network = network
+
+    def schedule(self, network):
+        current = nm("-g", "GENERAL.CON-UUID", "device", "show", "wlan0")
+        if nm("-g", "802-11-wireless.mode", "con", "show", "uuid", current) != "ap":
+            raise ValueError("Hotspot required")
+        if nm("-g", "GENERAL.CONNECTION", "dev", "show", "wlan0") != CHANNEL_AP:
+            LAST_AP.write_text(str(uuid.UUID(current)))
+        PENDING.touch()
+        self.phase = "recovering"
+        profile(network)
+        self.pending_network = network
+        self.target, self.error = network["ssid"], ""
+        self.next_scan = time.monotonic() + 30
+        self.phase, self.deadline = "scheduled", time.monotonic() + 2
 
     def restore(self):
         SHARED.unlink(missing_ok=True)
@@ -111,13 +164,14 @@ class Network:
             if name in profiles:
                 nm("con", "delete", "id", name)
         PENDING.unlink(missing_ok=True)
+        self.pending_network = None
         self.phase, self.target = "idle", ""
 
     def forget_external(self):
         for name in nm("-g", "NAME", "con", "show").splitlines():
             if re.fullmatch(r"cortex-phone-(?:a|b|[0-9]+)", name):
                 nm("con", "delete", "id", name)
-        for path in (SAVED, SAVED.with_name("auto-wifi")):
+        for path in (SAVED, SAVED.with_name("auto-wifi"), SHARING_NETWORK):
             path.unlink(missing_ok=True)
         if Path("/sys/class/net", STA).exists():
             iw("dev", STA, "del")
@@ -125,6 +179,7 @@ class Network:
             nm("con", "delete", "id", UPLINK)
         SHARED.unlink(missing_ok=True)
         self.phase, self.target, self.error = "idle", "", ""
+        self.saved_network = self.pending_network = None
         # Keep the serving AP on its current channel while clients are attached.
 
     def tick(self):
@@ -140,6 +195,11 @@ class Network:
             self.check_legacy = False
         if self.phase == "recovering":
             self.restore()
+        elif (self.phase == "idle" and self.saved_network and self.saved_network["enabled"]
+              and time.monotonic() >= self.next_scan):
+            self.next_scan = time.monotonic() + 30
+            if self.saved_network["ssid"] in self.scan():
+                self.schedule(self.saved_network)
         elif self.phase == "scheduled":
             self.phase = "recovering"  # Every failed step must restore the original AP.
             channel = self.scan().get(self.target)
@@ -158,6 +218,9 @@ class Network:
                 nm("con", "up", "id", CHANNEL_AP, "ifname", "wlan0")
             nm("con", "mod", "--temporary", UPLINK, "wifi.band", "bg", "wifi.channel", channel)
             nm("con", "up", "id", UPLINK, "ifname", STA)
+            if self.pending_network != self.saved_network:
+                self.save_network(self.pending_network)
+            self.pending_network = None
             SHARED.touch()
             self.phase = "connected"
         elif self.phase == "connected":
@@ -165,7 +228,9 @@ class Network:
                 self.phase, self.error = "recovering", "lost"
 
     def status(self):
-        return dict(version=5, canReset=self.can_reset, phase=self.phase, ssid=self.target, errorCode=self.error,
+        return dict(version=6, canReset=self.can_reset, phase=self.phase, ssid=self.target, errorCode=self.error,
+                    savedSsid=(self.saved_network or {}).get("ssid", ""),
+                    autoReconnect=(self.saved_network or {}).get("enabled", False),
                     host=socket.gethostname()+".local")
 
     def request(self, data):
@@ -192,18 +257,16 @@ class Network:
         if action == "scan" and self.phase == "idle":
             return dict(ssids=list(self.scan()))
         if action == "share" and self.phase == "idle":
-            current = nm("-g", "GENERAL.CON-UUID", "device", "show", "wlan0")
-            if nm("-g", "802-11-wireless.mode", "con", "show", "uuid", current) != "ap":
-                raise ValueError("Hotspot required")
-            if nm("-g","GENERAL.CONNECTION","dev","show","wlan0") != CHANNEL_AP:
-                LAST_AP.write_text(str(uuid.UUID(current)))
-            PENDING.touch()
-            self.phase = "recovering"
-            profile(data.get("ssid"), data.get("password"))
-            self.target, self.error = data["ssid"], ""
-            self.phase, self.deadline = "scheduled", time.monotonic() + 2
+            self.schedule(credentials(data.get("ssid"), data.get("password")))
+            return self.status()
+        if action == "resume-sharing" and self.phase == "idle" and self.saved_network:
+            self.save_network(dict(self.saved_network, enabled=True))
+            self.next_scan = self.deadline = 0
+            self.error = ""
             return self.status()
         if action == "stop-sharing":
+            if self.saved_network:
+                self.save_network(dict(self.saved_network, enabled=False))
             self.phase, self.deadline, self.error = "recovering", 0, ""
             return self.status()
         raise ValueError("Unsupported action or invalid transition")
@@ -223,7 +286,7 @@ def serve(account):
         while True:
             try:
                 network.tick()
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, ValueError, subprocess.SubprocessError):
                 if network.phase in ("recovering", "connected"):
                     network.error = network.error or "failed"
                     network.phase = "recovering"

@@ -1340,8 +1340,10 @@ function App() {
       try {
         if(!document.hidden)next=await api("external-wifi",{action:"status"});
         if(mounted && next && before===networkEpoch.current)setNetwork(next);
-      } catch {if(mounted && before===networkEpoch.current)setNetwork(null)}
-      if(mounted)timer=setTimeout(read,["scheduled","trial","recovering","offline-pending"].includes(next?.phase)?2000:15000);
+      } catch {
+        // A transient network request failure must not close an in-progress Wi-Fi scan.
+      }
+      if(mounted)timer=setTimeout(read,!next || ["scheduled","trial","recovering","offline-pending"].includes(next.phase)?2000:15000);
     }
     read();
     return ()=>{mounted=false;clearTimeout(timer)};
@@ -2234,7 +2236,36 @@ function App() {
     aria-label={(paramsOpen?"Collapse":"Expand")+" parameter editor"} onClick={()=>setParamsOpen(v=>!v)}>
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d={paramsOpen?"m3 6 5 5 5-5":"m3 10 5-5 5 5"} fill="none" stroke="currentColor" strokeWidth="1.6"/></svg>
   </button>;
-  const powerButton = active && <><BlockPower key={[s.identity,active.row,active.col,active.model].join("-")} block={active} scene={s.scene} disabled={paused} action={(action)=>queueEditorEdit(action,{})}/>{editorToggle}</>;
+  function closeParameterEditor(){
+    P(null);
+    setParamsOpen(false);
+    reveal(null);
+    G(0);
+  }
+  const editorScene = pendingScene ?? s?.scene;
+  function stepEditorScene(offset){
+    const scene = sceneNext.current?.target ?? pendingScene ?? latest.current?.scene;
+    if(scene==null)return;
+    run("scene",{target:(scene+offset+letters.length)%letters.length});
+  }
+  const powerButton = active && <div className="block-editor-actions">
+    <div className="block-editor-scene">
+      <button type="button" disabled={paused} aria-label="Previous scene" title="Previous scene" onClick={()=>stepEditorScene(-1)}>
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m8 4-4 4 4 4m5-8-4 4 4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
+      </button>
+      <span aria-label={"Current scene "+letters[editorScene]}>{letters[editorScene]}</span>
+      <button type="button" disabled={paused} aria-label="Next scene" title="Next scene" onClick={()=>stepEditorScene(1)}>
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3 4 4 4-4 4m5-8 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
+      </button>
+    </div>
+    {!looperSelected && <BlockPower key={[s.identity,active.row,active.col,active.model].join("-")} block={active} scene={s.scene} disabled={paused} action={action=>queueEditorEdit(action,{})}/>}
+    <button type="button" className="block-editor-done" aria-label="Return to Grid" title="Return to Grid" onClick={()=>{
+      closeParameterEditor();
+      if(gig)showGig(false);
+    }}>
+      <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path d="m4 9 3 3 7-7" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>
+    </button>
+  </div>;
   const perPage=10;
   let displayedParams=active?.params;
   if(active?.model===18007){
@@ -2639,36 +2670,33 @@ function App() {
           if (!active && !route) return;
           const target=event.target;
           const gridBackground=target.closest(".scroll") && !target.closest("button");
-          if (target===event.currentTarget || gridBackground) {
-            P(null);
-            setParamsOpen(false);
-            reveal(null);
-            G(0);
-          }
+          if (target===event.currentTarget || gridBackground) closeParameterEditor();
         }}>
           {s?.audition && !paused && <div className="audition-bar"><span>Auditioning · Replacing {s.audition.original}</span>
             <button onClick={()=>run("audition-cancel")}>Cancel · Esc</button><button onClick={()=>run("audition-accept")}>Accept · Enter</button></div>}
           {canPaste && picked?.col!=null && !at(picked.row,picked.col) && !paused && !performanceLocked && <button onClick={()=>paste(picked.row,picked.col)}>Paste Virtual Device</button>}
           <div className="bar">
-            <button
-              disabled={!s || busy}
-              aria-label="이전 프리셋"
-              onClick={() => adjacent(-1)}
-            >
-              ‹
-            </button>
-            <button
-              disabled={!s || busy}
-              aria-label="다음 프리셋"
-              onClick={() => adjacent(1)}
-            >
-              ›
-            </button>
-            <button className="preset" data-dirty={Boolean(s?.dirty)} onContextMenu={e=>{if(!paused && !performanceLocked){e.preventDefault();directory("save-as");}}} onClick={() => directory("recall")}>
-              {currentEntry ? slotName(currentEntry.slot,bankWidth) + "　" : ""}
-              {s?.name || (currentEntry?.empty ? "Empty" : "Quad Cortex")}
-              {s?.dirty ? "*" : ""}
-            </button>
+            <div className="preset-navigation">
+              <button
+                disabled={!s || busy}
+                aria-label="이전 프리셋"
+                onClick={() => adjacent(-1)}
+              >
+                ‹
+              </button>
+              <button className="preset" data-dirty={Boolean(s?.dirty)} onContextMenu={e=>{if(!paused && !performanceLocked){e.preventDefault();directory("save-as");}}} onClick={() => directory("recall")}>
+                {currentEntry ? slotName(currentEntry.slot,bankWidth) + "　" : ""}
+                {s?.name || (currentEntry?.empty ? "Empty" : "Quad Cortex")}
+                {s?.dirty ? "*" : ""}
+              </button>
+              <button
+                disabled={!s || busy}
+                aria-label="다음 프리셋"
+                onClick={() => adjacent(1)}
+              >
+                ›
+              </button>
+            </div>
             <button
               disabled={performanceLocked || !s || paused || busy || !s.dirty}
               aria-label="현재 프리셋 저장" title="현재 프리셋 저장"
@@ -2818,7 +2846,7 @@ function App() {
                         </button>
                       ),
                     )}
-                    {looperSelected ? editorToggle : powerButton}
+                    {powerButton}
                   </div>
                   {looperSelected && !shownPage && <LooperPanel key={[s.identity,active.row,active.col,looperLayoutVersion].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} />}
                   <ParameterPage key={[s.identity,active.row,active.col,active.model].join("-")}
@@ -3047,9 +3075,9 @@ function PortList({route,lane,lib,disabled,back,choose}){
     </details>)}</div>;
 }
 
-function GateMeter({value}){
-  const db=value==null?null:(value-1)*40;
-  return <div className="param gate-meter">
+function GateMeter({value,disabled}){
+  const db=disabled || value==null ? null : (value-1)*40;
+  return <div className="param gate-meter" aria-disabled={disabled || undefined}>
     <small>GAIN REDUCTION</small>
     <div role="meter" aria-label="Gain reduction" aria-valuemin={-40} aria-valuemax={0}
       aria-valuenow={db??undefined} aria-valuetext={db==null?"—":db.toFixed(1)+" dB"} className="gate-track">
@@ -3074,9 +3102,10 @@ function RoutePanel({route,state,open,toggle,paused,commit,assign,setPoints}){
   const pair=part==="start" || part==="end";
   const current=p=>p?.values[p.assigned?state.scene:0];
   const type=Math.round((current(params.find(p=>p.name==="TYPE"))??0)*2);
-  const gate=params.find(p=>p.name==="BYPASS");
+  const gate=part==="input"?params.find(p=>p.name==="BYPASS"):null;
+  const gateEnabled=gate ? current(gate)<.5 : false;
   const split=state.splits.find(v=>v.row===row);
-  const inactive=p=> isInactive(p,params,state.scene) || (pair && !(split?.[part]>=0)) || (part==="start" && (
+  const inactive=p=> isInactive(p,params,state.scene) || (gate && !gateEnabled && p.name==="NOISE REDUCTION") || (pair && !(split?.[part]>=0)) || (part==="start" && (
     (p.name==="BALANCE" && type!==0) || (["LEVEL TO A","LEVEL TO B"].includes(p.name) && type!==1) ||
     (["FREQUENCY","MODE"].includes(p.name) && type!==2)));
   return <section className={"panel "+(pair?"branch-panel":"port-panel")} style={{"--c":pair?(part==="start"?"#168bea":"#eb1e9d"):"#ddd"}}>
@@ -3093,11 +3122,11 @@ function RoutePanel({route,state,open,toggle,paused,commit,assign,setPoints}){
             </svg></button>;
         })}
       </div>}
-      {gate && <button disabled={paused} aria-label="Input gate" aria-pressed={current(gate)<.5} onClick={()=>commit(gate,v=>v<.5?1:0)}>⏻</button>}
+      {gate && <button disabled={paused} aria-label="Input gate" aria-pressed={gateEnabled} onClick={()=>commit(gate,v=>v<.5?1:0)}>⏻</button>}
       {toggle}
     </div>
     <div className="params">{params.filter(p=>p!==gate).map(p=><React.Fragment key={p.index+"-"+state.scene}>
-      {part==="input" && p.name==="INPUT GAIN" && gate && current(gate)<.5 && <GateMeter value={meterFrame.gates?.[row]}/>}
+      {part==="input" && p.name==="INPUT GAIN" && gate && <GateMeter value={meterFrame.gates?.[row]} disabled={!gateEnabled}/>}
       <BlockParameter
       p={p} pressButton={part==="output" && ["MUTE","SOLO"].includes(p.name)}
       scene={state.scene} readOnly={paused} disabled={paused||inactive(p)}

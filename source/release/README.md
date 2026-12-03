@@ -37,7 +37,7 @@ docker run --rm --privileged -e TEST_BOOT=1 \
 
 ## 인터넷 공유
 
-`cortex-network.service` v5는 wlan0에 개인 핫스팟을 유지하고 같은 무선 칩의 crshare0로 외부망에 연결합니다. NetworkManager의 shared IPv4 프로필이 DHCP, DNS, NAT를 제공합니다. 공유는 매번 사용자가 시작합니다. 앱 계정만 접근할 수 있는 기존 소켓에서 status, scan, share, stop-sharing 요청을 처리합니다.
+`cortex-network.service` v6는 wlan0에 개인 핫스팟을 유지하고 같은 무선 칩의 crshare0로 외부망에 연결합니다. NetworkManager의 shared IPv4 프로필이 DHCP, DNS, NAT를 제공합니다. 마지막으로 연결에 성공한 외부망과 파생 Wi-Fi 키를 디바이스에 저장합니다. 공유를 켠 상태에서는 저장한 외부망이 감지될 때 자동으로 연결하며, 공유를 끄면 자동 연결을 멈춥니다. 외부 Wi-Fi 지우기를 선택하면 저장 정보도 지웁니다.
 
 신규 이미지에는 iw와 서비스가 포함됩니다. 이전 이미지에서 앱 ZIP만 갱신한 경우에는 디바이스에 동일 버전의 소스를 준비하고 source 디렉터리에서 아래 명령을 한 번 실행하세요. 패키지를 설치할 때는 인터넷이 필요합니다.
 
