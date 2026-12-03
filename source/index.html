@@ -921,6 +921,8 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
       .cabinet .cab-side > .param,.cabinet .cab-filter-knobs .param {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:3px;align-content:flex-start;
         padding:5px 1px 2px;height:clamp(76px,11vh,112px);min-width:0;border:0;border-radius:0;background:none}
       .cabinet .param:disabled {opacity:1}
+      .cabinet [data-mic-bypassed]:is(.cab-side,.cab-cone) :is(.param,.cab-guide,.cab-point),
+      .cabinet .cab-mic-head[data-mic-bypassed] .choice-param:not([role="switch"]) {opacity:.42;filter:grayscale(1)}
       .cab-side .param small,.cab-side .param output,.cab-filter-knobs .param small,.cab-filter-knobs .param output {position:static;font-size:clamp(8px,.86vw,12px)}
       .cabinet .dial {position:absolute;left:50%;right:auto;top:55%;bottom:auto;transform:translate(-50%,-50%) rotate(var(--angle));width:clamp(30px,4vw,58px);height:auto;aspect-ratio:1;border:3px solid #080808;background:#1b1b1b}
       .cabinet .dial:after {left:calc(50% - 1px);top:1px;height:45%}

@@ -8,7 +8,7 @@ function DragPoint({x,y,label,color,disabled,onDrop,onPreview,originX,bounds=[0,
   const drag=useRef(null);
   function move(e) {
     const g=drag.current;
-    if (!g || e.pointerId!==g.id) return;
+    if (disabled || !g || e.pointerId!==g.id) return;
     const rect=e.currentTarget.parentElement.getBoundingClientRect();
     g.point=[Math.max(bounds[0],Math.min(bounds[1],g.startX+(e.clientX-g.x)/rect.width)),clamp(g.startY+(e.clientY-g.y)/rect.height)];
     setPreview(g.point);
@@ -33,7 +33,7 @@ function DragPoint({x,y,label,color,disabled,onDrop,onPreview,originX,bounds=[0,
       const g=drag.current;
       if (g?.id!==e.pointerId) return;
       drag.current=null;setPreview(null);
-      if(g.point) onDrop(...g.point);
+      if(!disabled && g.point) onDrop(...g.point);
       onPreview?.(null);
     }} onLostPointerCapture={()=>{drag.current=null;setPreview(null);onPreview?.(null)}}
     onKeyDown={e=>{
@@ -49,24 +49,27 @@ export default function CabinetPanel({isInactive,menu,block,scene,readOnly,previ
   const value=p=>p?.values[p.assigned?scene:0]??0;
   const previewable=p=>[4,5,12,13].includes(p.index) || ["HPF","LPF","OUTPUT VOLUME"].includes(p.name);
   const inactive=p=>p && isInactive(p,params,scene);
-  const control=(p,label,overrides={})=>p && <Parameter key={p.index} disabled={inactive(p)} scene={scene} readOnly={readOnly && !(previewCabinet && previewable(p))}
+  const micBypassed=n=>value(at(n))>=0.5;
+  const control=(p,label,overrides={},disabled=false)=>p && <Parameter key={p.index} disabled={disabled || inactive(p)} scene={scene} readOnly={readOnly && !(previewCabinet && previewable(p))}
     p={{...p,name:label,...overrides,values:moving?.[p.index]==null ? p.values :
       p.values.map((v,i)=>i===(p.assigned?scene:0)?moving[p.index]:v)}} assign={()=>{if(!readOnly)assign(p)}} commit={v=>(previewCabinet && previewable(p)?previewCabinet:commit)(p,v)}/>;
   const high=params.find(p=>p.name==="HPF"), low=params.find(p=>p.name==="LPF");
   const output=params.find(p=>p.name==="OUTPUT VOLUME");
   const tabs=["마이크 위치","캐비넷 필터"];
   function micHeader(n){
-    return <div className="cab-mic-head">
-      {control(at(n+1),"MIC "+(n/8+1))}
+    const bypassed=micBypassed(n);
+    return <div className="cab-mic-head" data-mic-bypassed={bypassed ? "" : undefined}>
+      {control(at(n+1),"MIC "+(n/8+1),{},bypassed)}
       <div className="cab-toggle">{control(at(n),"MIC "+(n/8+1)+" BYPASS")}</div>
     </div>;
   }
   function side(n){
     const offsets=n?[5,2,4,3]:[2,5,3,4];
-    return <div className="cab-side" style={{"--c":colors[n/8]}}>
+    const bypassed=micBypassed(n);
+    return <div className="cab-side" data-mic-bypassed={bypassed ? "" : undefined} style={{"--c":colors[n/8]}}>
       {offsets.map(i=>control(at(n+i),({2:"LEVEL",3:"PAN",4:"DIST",5:"POSITION"})[i],
-        i===3?{pan:true}:i===2 && at(n+i)?.normalized ? {normalized:false,min:-40,max:6,offAt:0}:{}))}
-      <div className="cab-phase">{control(at(n+6),"Phase",{options:["Ø","Ø"]})}</div>
+        i===3?{pan:true}:i===2 && at(n+i)?.normalized ? {normalized:false,min:-40,max:6,offAt:0}:{},bypassed))}
+      <div className="cab-phase">{control(at(n+6),"Phase",{options:["Ø","Ø"]},bypassed)}</div>
     </div>;
   }
   const hz=p=>p.min+(p.max-p.min)*(moving?.[p.index]??value(p))**(p.exponent??1);
@@ -91,8 +94,9 @@ export default function CabinetPanel({isInactive,menu,block,scene,readOnly,previ
           if(!pos || !dist)return null;
           const originX=n?0:1;
           const position=x=>n?x:1-x;
-          return <div className="cab-cone" key={n} style={{"--origin":originX*100+"%"}}>
-            <DragPoint label={"MIC "+(n/8+1)+" 위치와 거리"} color={colors[n/8]} disabled={(readOnly&&!previewCabinet)||inactive(pos)||inactive(dist)}
+          const bypassed=micBypassed(n);
+          return <div className="cab-cone" key={n} data-mic-bypassed={bypassed ? "" : undefined} style={{"--origin":originX*100+"%"}}>
+            <DragPoint label={"MIC "+(n/8+1)+" 위치와 거리"} color={colors[n/8]} disabled={bypassed||(readOnly&&!previewCabinet)||inactive(pos)||inactive(dist)}
               originX={originX} x={position(value(pos))} y={value(dist)}
               onPreview={point=>setMoving(point?{[pos.index]:position(point[0]),[dist.index]:point[1]}:null)}
               onDrop={async(x,y)=>{const write=previewCabinet??commit;await write(pos,position(x));await write(dist,y)}}/>
