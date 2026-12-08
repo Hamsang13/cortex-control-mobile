@@ -2039,7 +2039,14 @@ function App() {
   const bankWidth=[3,4,5,7].includes(liveState?.gigState?.mode ?? gigMode) ? 4 : 8;
   const deviceLocation=liveState?.gigState?.location;
   const liveFolder=folders.find(f=>f.key===deviceLocation?.folder);
-  const currentEntry=deviceLocation ? {...deviceLocation,...liveFolder?.entries?.find(e=>e.slot===deviceLocation.slot)} : recalled && s && recalled.identity===s.identity ? recalled : directorySlots.find(x=>x.name===s?.name);
+  const recalledEntry=recalled && s && recalled.identity===s.identity && recalled.usbSession===s.usbSession
+    && (!deviceLocation || (recalled.folder===deviceLocation.folder && recalled.slot===deviceLocation.slot)) ? recalled : null;
+  const deviceEntry=deviceLocation && liveFolder?.entries?.find(e=>e.slot===deviceLocation.slot);
+  const currentEntry=deviceLocation ? {...deviceLocation,...deviceEntry,empty:!deviceEntry &&
+    (recalledEntry?.empty ?? liveFolder?.emptySlots?.includes(deviceLocation.slot))} :
+    recalledEntry ?? directorySlots.find(x=>x.name===s?.name);
+  const presetName=s?.name?.trim();
+  const presetTitle=s ? (!presetName || (currentEntry?.empty && presetName==="Quad Cortex") ? "Empty" : presetName) : "Quad Cortex";
   function directory(intent="manage") {
     setDirectoryTab("Presets");setFolderName(intent==="save-as" ? "My Presets" : folders.find(f=>f.key===currentEntry?.folder)?.name || "My Presets");K(Math.floor((currentEntry?.slot??0)/bankWidth));F("");
     M({kind:"presets",intent});
@@ -2060,7 +2067,7 @@ function App() {
     }
     if (!s || !entry) return;
     const load=()=>run("recall", { ...entry, discard: s.dirty }, result => {
-      setRecalled({...entry,identity:result.identity});
+      setRecalled({...entry,identity:result.identity,usbSession:result.usbSession});
       M(null);
       P(null);
       C("");
@@ -2692,7 +2699,7 @@ function App() {
               </button>
               <button className="preset" data-dirty={Boolean(s?.dirty)} onContextMenu={e=>{if(!paused && !performanceLocked){e.preventDefault();directory("save-as");}}} onClick={() => directory("recall")}>
                 {currentEntry ? slotName(currentEntry.slot,bankWidth) + "　" : ""}
-                {s?.name || (currentEntry?.empty ? "Empty" : "Quad Cortex")}
+                {presetTitle}
                 {s?.dirty ? "*" : ""}
               </button>
               <button
