@@ -1480,13 +1480,27 @@ function App() {
         } catch(error){T(error.message);}
       }}><img alt="" width="18" height="18" src={icons[["modePreset","modeScene","modeStomp"][gigMode] ?? "modeHybrid"]}/></button>;
   }
-  const gigSync=useRef({enabled:features.syncGigView,pending:null});
+  const gigSync=useRef({enabled:features.syncGigView,pending:null,needsSync:false});
   useEffect(()=>{
-    gigSync.current.enabled=features.syncGigView;
-    if(!features.syncGigView)gigSync.current.pending=null;
-  },[features.syncGigView]);
-  async function showGig(shown){
+    const sync=gigSync.current;
+    if(!features.syncGigView){
+      sync.enabled=false;
+      sync.pending=null;
+      sync.needsSync=false;
+      return;
+    }
+    if(!sync.enabled)sync.needsSync=true;
+    sync.enabled=true;
+    if(sync.needsSync && liveState){
+      sync.needsSync=false;
+      syncDeviceGig(gig);
+    }
+  },[features.syncGigView,liveState?.usbSession]);
+  function showGig(shown){
     H(shown);
+    return syncDeviceGig(shown);
+  }
+  async function syncDeviceGig(shown){
     const sync=gigSync.current;
     if(!sync.enabled || !liveState)return;
     const request={shown,usbSession:liveState.usbSession,settled:false,expires:0};
@@ -1503,7 +1517,7 @@ function App() {
   function followDeviceGig(reply,prevState,pendingAtRead){
     const sync=gigSync.current;
     const shown=reply.gigState.shown;
-    if(!sync.enabled || typeof shown!=="boolean")return;
+    if(!sync.enabled || sync.needsSync || typeof shown!=="boolean")return;
     const request=sync.pending;
     const usbSession=reply.usbSession ?? prevState?.usbSession;
     if(request && request.usbSession===usbSession){
