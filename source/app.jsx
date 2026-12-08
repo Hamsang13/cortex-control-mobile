@@ -166,8 +166,9 @@ function GridCpuTotals({cpu,blocks,pair}) {
   return costs.map((cost,index)=>{
     if (pair != null && index !== pair/2) return null;
     // Each row pair has half the total capacity. Allocate the overall load by block cost.
-    const percent=known && sum>0 ? Math.min(100,2*cpu.total*cost/sum) :
-      known && cpu.total===0 ? 0 : null;
+    const percent=cpu?.pairTotals?.[index] ??
+      (known && sum>0 ? Math.min(100,2*cpu.total*cost/sum) :
+        known && cpu.total===0 ? 0 : null);
     return <span key={index} className="cpu-pair" style={{bottom:pair==null && index===0?"50%":"0%"}}
       title="블록별 DSP 비용에 따른 행 그룹 추정 사용률">
       {index===0?"1–2":"3–4"} CPU {percent==null?"—":Math.round(percent)+"%"}
@@ -1480,8 +1481,10 @@ function App() {
       }}><img alt="" width="18" height="18" src={icons[["modePreset","modeScene","modeStomp"][gigMode] ?? "modeHybrid"]}/></button>;
   }
   async function showGig(shown){
-    try{await api("gig-visible",{shown,usbSession:liveState?.usbSession});H(shown);}
-    catch(error){T(error.message);}
+    try{
+      if(features.syncGigView)await api("gig-visible",{shown,usbSession:liveState?.usbSession});
+      H(shown);
+    }catch(error){T(error.message);}
   }
   useEffect(()=>{
     if(!gig)return;
@@ -1588,7 +1591,7 @@ function App() {
         return;
       }
       L(previous=>({...previous,...result}));
-      setPluginNotice([result.owned && ("보유 플러그인 "+result.owned.length+"개 확인"), result.inactive?.length && ("활성화 불가 "+result.inactive.length+"개"), result.unknown?.length && ("미확인 "+result.unknown.length+"개")].filter(Boolean).join(" · "));
+      setPluginNotice([result.owned && ("보유 플러그인 "+result.owned.length+"개 확인"), result.unknown?.length && ("미확인 "+result.unknown.length+"개")].filter(Boolean).join(" · "));
     } catch(error) {
       if(version===epoch.current)setPluginNotice(error.message);
     } finally {
@@ -2470,37 +2473,41 @@ function App() {
             : 0) || byName(a.name, b.name),
       );
   }, [category, captures, lib, product, filter, instrument, cabStereo]);
-  const modelRow = (m) => (
-    <button
-      key={m.capture || m.model}
-      title={lib.inactive?.includes(String(m.plugin)) ? t("활성화 불가") : pluginOwnershipUnconfirmed(m) ? t("미확인") : undefined}
-      className={
-        "entry model " +
-        (active?.model === m.model &&
-        (!m.capture || m.capture === active.capture)
-          ? "on"
-          : "")
-      }
-      onPointerDown={(e) => gesture(e, m)}
-      onClick={(e) => {
-        if (e.detail === 0) placeModel(m,picked,true);
-      }}
-    >
-      <Icon category={m.category} name={m.name} plugin={m.plugin} captureDevice={m.capture ? m.device : undefined} />
-      {m.capture && m.pinned && <svg className="pin" role="img" aria-label="Pinned" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-        <path d="m9 2 5 5-2 .7-2 2v2L4.3 6h2l2-2L9 2ZM7 9l-4 4"/>
-      </svg>}
-      <span>
-        {m.name}
-        {features.listOrigin && <ListOrigin model={m} factoryOrigins={factoryOrigins}/>}
-        {m.capture && (
-          <small>
-            V{m.version} · {m.author}
-          </small>
-        )}
-      </span>
-    </button>
-  );
+  const modelRow = (m) => {
+    const inactive=Boolean(m.plugin && lib.inactive?.includes(String(m.plugin)));
+    return (
+      <button
+        key={m.capture || m.model}
+        data-plugin-inactive={inactive || undefined}
+        title={!inactive && pluginOwnershipUnconfirmed(m) ? t("미확인") : undefined}
+        className={
+          "entry model " +
+          (active?.model === m.model &&
+          (!m.capture || m.capture === active.capture)
+            ? "on"
+            : "")
+        }
+        onPointerDown={(e) => gesture(e, m)}
+        onClick={(e) => {
+          if (e.detail === 0) placeModel(m,picked,true);
+        }}
+      >
+        <Icon category={m.category} name={m.name} plugin={m.plugin} captureDevice={m.capture ? m.device : undefined} />
+        {m.capture && m.pinned && <svg className="pin" role="img" aria-label="Pinned" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m9 2 5 5-2 .7-2 2v2L4.3 6h2l2-2L9 2ZM7 9l-4 4"/>
+        </svg>}
+        <span>
+          {m.name}
+          {features.listOrigin && <ListOrigin model={m} factoryOrigins={factoryOrigins}/>}
+          {m.capture && (
+            <small>
+              V{m.version} · {m.author}
+            </small>
+          )}
+        </span>
+      </button>
+    );
+  };
   const modelList = (
     <>
       {(category !== "Plugins" || product) && (
@@ -2637,7 +2644,6 @@ function App() {
                                 {product === id ? "▾" : "▸"}
                               </span>
                               {pluginNames[id] || "Plugin " + id}
-                              {lib.inactive?.includes(id) && <small> · {t("활성화 불가")}</small>}
                               {lib.unknown?.includes(id) && <small> · {t("미확인")}</small>}
                             </button>
                             {product === id && (
@@ -2807,7 +2813,8 @@ function App() {
                         open={()=>!performanceLocked && openRoute(row,"output")} />
                     </React.Fragment>
                   ))}
-                  {features.pairCpu && overlay && s && <GridCpuTotals cpu={cpu} blocks={s.blocks} pair={pair}/>}
+                  {features.pairCpu && overlay && s && <GridCpuTotals cpu={cpu} blocks={s.blocks}
+                    pair={singleRow==null ? pair : singleRow & ~1}/>}
                 </div>
               </div>
               {gig && !paramsOpen && (active || route) && (!performanceLocked || looperSelected) &&

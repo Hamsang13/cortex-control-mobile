@@ -31,11 +31,27 @@ export default function FooterTools({report,api,s,paused,run,refresh,acceptTempo
 
   const gridKey = s?.blocks.map(b=>[b.row,b.col,b.model].join(".")).join(",");
   useEffect(()=>{
-    let valid=true;
+    let valid=true, retryTimer;
     setCpu(null);
-    if(s) api("cpu").then(v=>{if(valid && (!v.identity || v.identity===s.identity)) setCpu(v)}).catch(e=>{if(valid)report(e.message)});
-    return ()=>{valid=false};
-  },[s?.identity,gridKey,paused]);
+    async function read(retry){
+      try {
+        const v=await api("cpu");
+        if(!valid)return;
+        if(v.identity && v.identity!==s.identity){
+          if(retry)retryTimer=setTimeout(()=>read(false),350);
+          return;
+        }
+        setCpu(v);
+        if(retry && !Number.isFinite(v.total) && !paused)retryTimer=setTimeout(()=>read(false),350);
+      } catch(e) {
+        if(!valid)return;
+        if(retry)retryTimer=setTimeout(()=>read(false),350);
+        else report(e.message);
+      }
+    }
+    if(s)read(!paused);
+    return ()=>{valid=false;clearTimeout(retryTimer)};
+  },[s?.usbSession,s?.identity,gridKey,paused]);
   useEffect(()=>{
     let valid=true;
     if(s && (panel==="tempo" || global)) api("global-tempo").then(v=>{if(valid)setGlobal(v)}).catch(e=>{if(valid)report(e.message)});

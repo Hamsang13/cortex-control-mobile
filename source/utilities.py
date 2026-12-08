@@ -18,23 +18,40 @@ def utility_request(editor, action, data):
 
     q = editor.qc
     if action == "cpu":
-        if not hasattr(editor, "module_cost"):
+        live = None
+        if not getattr(editor, "module_cost", None):
             try:
-                m = q._t.request(pa.CPULoadMessage(action=pa.MessageAction.READ), .18)
-                if m.HasField("cpu_total_load"):
-                    return dict(total=m.cpu_total_load, columns=[
-                        [c.cpu_load for c in row.columns] for row in m.chains
-                    ], estimated=False)
+                message = q._t.request(pa.CPULoadMessage(action=pa.MessageAction.READ), .18)
+                if message.HasField("cpu_total_load"):
+                    columns = [[c.cpu_load for c in row.columns] for row in message.chains]
+                    live = dict(total=message.cpu_total_load, columns=columns, estimated=False)
+                    if editor.grid and all(
+                        block["row"] < len(columns) and block["col"] < len(columns[block["row"]])
+                        for block in editor.grid["blocks"]
+                    ):
+                        return live
             except TimeoutError:
                 pass
-            m = q._t.request(pa.ModuleStatsMessage(action=pa.MessageAction.READ), 2)
-            editor.module_cost = {s.id: s.cpu_percent for s in m.stats}
-            editor.capacity = sum(s.cpu_percent for s in m.core_stats)
+            try:
+                message = q._t.request(pa.ModuleStatsMessage(action=pa.MessageAction.READ), 2)
+            except TimeoutError:
+                if live is not None:
+                    return live
+                raise
+            editor.module_cost = {item.id: item.cpu_percent for item in message.stats}
+            editor.capacity = sum(item.cpu_percent for item in message.core_stats)
         preset = q.read_current_preset()
-        columns = [[editor.module_cost.get(b.hash) for b in row.models] for row in preset.chains]
+        columns = [[editor.module_cost.get(block.hash) if block.hash else 0 for block in row.models]
+                   for row in preset.chains]
         total = sum(x for row in columns for x in row if x is not None)
-        return dict(identity=str(preset.hash), columns=columns, estimated=True,
-                    total=100 * total / editor.capacity if editor.capacity else None)
+        pair_totals = []
+        for row in (0, 2):
+            costs = [cost for chain in columns[row:row+2] for cost in chain]
+            pair_totals.append(min(100, 200 * sum(costs) / editor.capacity)
+                               if editor.capacity > 0 and None not in costs else None)
+        return dict(identity=str(preset.hash), columns=columns, estimated=True, pairTotals=pair_totals,
+                    total=live["total"] if live is not None else
+                    100 * total / editor.capacity if editor.capacity > 0 else None)
     if action == "tuner":
         m = q.tuner(timeout=1)
         return dict(input=m.input_port_id, reference=440 + m.frequency, mute=m.mute)
