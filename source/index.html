@@ -96,9 +96,9 @@
       }
       .signal-line {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+        grid-template-columns: minmax(72px, 1fr) minmax(0, 3fr);
         align-items: center;
-        gap: 3px;
+        gap: 5px;
         font: 600 10px/1.2 system-ui, sans-serif;
         white-space: nowrap;
       }
@@ -133,7 +133,7 @@
       @media (max-width:540px) {
         .shell > header { flex-wrap:wrap; padding:5px 0; }
         .shell > header nav { order:2; width:100%; }
-        .signal-meters { order:1; width:100%; }
+        .signal-meters { order:1; width:100%; min-width:0; }
 
         .desk-heading { flex:1 1 115px; }
       }
