@@ -1480,11 +1480,38 @@ function App() {
         } catch(error){T(error.message);}
       }}><img alt="" width="18" height="18" src={icons[["modePreset","modeScene","modeStomp"][gigMode] ?? "modeHybrid"]}/></button>;
   }
+  const gigSync=useRef({enabled:features.syncGigView,pending:null});
+  useEffect(()=>{
+    gigSync.current.enabled=features.syncGigView;
+    if(!features.syncGigView)gigSync.current.pending=null;
+  },[features.syncGigView]);
   async function showGig(shown){
+    H(shown);
+    const sync=gigSync.current;
+    if(!sync.enabled || !liveState)return;
+    const request={shown,usbSession:liveState.usbSession,settled:false,expires:0};
+    sync.pending=request;
     try{
-      if(features.syncGigView)await api("gig-visible",{shown,usbSession:liveState?.usbSession});
-      H(shown);
-    }catch(error){T(error.message);}
+      await api("gig-visible",{shown,usbSession:request.usbSession});
+    }catch(error){
+      if(sync.pending===request && sync.enabled)T(error.message);
+    }finally{
+      request.settled=true;
+      request.expires=Date.now()+1500;
+    }
+  }
+  function followDeviceGig(reply,prevState,pendingAtRead){
+    const sync=gigSync.current;
+    const shown=reply.gigState.shown;
+    if(!sync.enabled || typeof shown!=="boolean")return;
+    const request=sync.pending;
+    const usbSession=reply.usbSession ?? prevState?.usbSession;
+    if(request && request.usbSession===usbSession){
+      if(request!==pendingAtRead || !request.settled)return;
+      if(shown!==request.shown && Date.now()<request.expires)return;
+    }
+    sync.pending=null;
+    if(prevState?.usbSession!==usbSession || prevState?.gigState?.shown!==shown)H(shown);
   }
   useEffect(()=>{
     if(!gig)return;
@@ -1626,6 +1653,7 @@ function App() {
     reading.current = true;
     try {
       const prevState = latest.current;
+      const pendingGigAtRead=gigSync.current.pending;
       const reply = await api("live", {
         checkUsb:true, knownSession:prevState?.usbSession, known: prevState?.rev,
         knownPreview: mode.current === "browse" && !force,
@@ -1655,7 +1683,7 @@ function App() {
       setPaused(false);
       if(reply.gigState){
         setGigMode(reply.gigState.mode);
-        if(reply.gigState.shown!=null)H(reply.gigState.shown);
+        followDeviceGig(reply,prevState,pendingGigAtRead);
       }
       mode.current = "live";
       const next = reply.unchanged
@@ -2914,12 +2942,12 @@ function App() {
           GIG VIEW
         </button>
         <span className="foot-version">Cortex Remote v0.1.0 (BETA)</span>
-        {features.tribute && <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
+        <button className="foot-tribute" aria-label="Neural DSP에 감사 인사" onClick={e=>{
           const el=e.currentTarget;
           el.getAnimations().forEach(a=>a.cancel());
           el.animate([{opacity:0},{opacity:1,offset:.18},{opacity:1,offset:.60},{opacity:0}],
                      {duration:2000});
-        }}>With respect to Neural DSP</button>}
+        }}>With respect to Neural DSP</button>
       </footer>
       {drag && (
         <div className="ghost" style={{ left: drag.x, top: drag.y }}>

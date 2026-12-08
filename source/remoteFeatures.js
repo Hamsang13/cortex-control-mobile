@@ -8,7 +8,6 @@ export const remoteFeatures = [
   ["pairCpu", "그리드 행별 CPU 합계", "CPU totals for each grid pair"],
   ["syncGigView", "쿼드코텍스 긱뷰 화면 동기화", "Sync Gig View with Quad Cortex"],
   ["probe", "플러그인 보유 여부 검사", "Plugin availability check"],
-  ["tribute", "Neural DSP 감사 메시지", "Neural DSP tribute"],
 ];
 
 const key = "cortex.remote.features";
