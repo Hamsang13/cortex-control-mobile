@@ -2,6 +2,7 @@
 
 from utilities import tempo_values, utility_request
 
+from dataclasses import replace
 import hashlib
 import json
 import math
@@ -189,6 +190,9 @@ def model_params(block, model, metadata):
                     values=[choices.index(v)/max(1,len(choices)-1) if v in choices else None for v in raw],
                     assigned=mic.scene_mode, steps=len(choices)))
             continue
+        # CorOS 4.2 Drawbar Organ uses the same normalized wire values.
+        if model.id == 30002 and spec.type in ("verticalSlider", "horizSwitch"):
+            spec = replace(spec, type="fader" if spec.type == "verticalSlider" else "switch")
         if spec.type not in (
             "float", "floatWithLed", "fader", "grMeter",
             "switch",
@@ -198,6 +202,18 @@ def model_params(block, model, metadata):
         ) or spec.index >= len(block.params):
             continue
         ui = metadata.get((model.id, spec.index), {})
+        # CorOS 4.2 custom panels refer to display controls, not wire indices.
+        if model.id == 30002:
+            if spec.index < 10:
+                ui = dict(ui, toggleOn=str(25 if spec.index < 2 else 26 if spec.index < 6 else 27))
+            elif 11 <= spec.index <= 18:
+                ui = dict(ui, toggleOn="10")
+        if model.id == 8043:
+            ui = dict(ui)
+            for key in ("toggleOn", "toggleOff", "toggleStep"):
+                ui.pop(key, None)
+            if spec.index in (10, 11, 12, 13, 15, 16, 17, 18):
+                ui["toggleOn"] = "9" if spec.index < 14 else "14"
         if model.id == 30001:
             # The synth catalog references S/C SOURCE, OSC2 WAVE, SLOPE and FREE RATE
             # where the editor actually follows ARPEGGIATOR, OSC2 ACTIVE, FILTER and SYNC.

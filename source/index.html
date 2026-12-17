@@ -1464,6 +1464,41 @@ footer [aria-pressed=true],.utility [aria-pressed=true]{background:#bed65d;color
 
 .grid-delete-drop{position:absolute;right:8px;top:6px;z-index:5;padding:8px 13px;border:1px solid #c75e66;border-radius:7px;background:#401e23;color:#ffdfe2;user-select:none;white-space:nowrap}
 .grid-delete-drop[data-over=true]{background:#a62938;border-color:#ff9ca7;color:#fff}
+.studio-panel .synth-body{max-height:60dvh;background:#1e1e1e}
+.studio-inner{min-width:570px;padding:8px;color:#aaa;font-size:11px}
+.studio-inner header,.studio-inner .synth-toggle{display:block;position:relative;text-align:center;background:#272727;font-size:11px;padding:5px;border-radius:4px;min-height:24px;box-sizing:border-box}
+.studio-inner header{height:24px;border:none}.studio-inner .synth-info>button{min-height:15px;height:15px;width:15px;padding:0}.studio-inner button{touch-action:none;position:relative}
+.workspace main .panel.studio-panel:not(.cabinet) .studio-inner .param,.studio-inner .param,.studio-inner .param-help-cell{height:48px;min-height:0;background:transparent;border:none;min-width:0}
+.studio-inner .param small{top:0;left:0;font-size:10px}
+.studio-inner .param-select{bottom:0;left:0;right:0;padding:6px}
+.studio-inner .synth-slider{font-size:10px;min-width:0}
+.studio-inner .synth-slider>span{min-height:15px}
+.studio-inner .synth-slider>button{background:linear-gradient(90deg,color-mix(in srgb,var(--c) 12%,#101010) var(--fill),#121212 var(--fill))}
+.drawbars{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:7px;margin:0 2px 12px}
+.drawbars .synth-toggle[aria-pressed=true]{background:var(--c);color:white}
+.drawbar{background:black;display:grid;grid-template-rows:36px clamp(55px,11dvh,105px) 36px;border-radius:6px;text-align:center;overflow:hidden;position:relative}
+.drawbar[data-off=true]{opacity:.3}
+.drawbar span{display:grid;place-items:center}
+.drawbar>span:first-child{background:#2e1516;color:#f15b68}
+.drawbar button{width:100%;height:100%;background:linear-gradient(#2e1516 var(--level),black var(--level));padding:0;border-radius:0}
+.drawbar button i{position:absolute;inset:var(--level) 2px auto;transform:translateY(-50%);height:clamp(12px,3dvh,27px);border-radius:5px;background:var(--c);pointer-events:none}
+.organ-sections,.harmony,.harmony-layers,.harmony-settings,.studio-pair{display:grid;gap:10px}
+.organ-sections{grid-template-columns:repeat(3,minmax(0,1fr))}
+.organ-sections>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-content:start}
+.organ-sections header,.organ-sections>div:not(:nth-child(2))>:nth-child(2){grid-column:1/-1}
+.organ-sections header:has(button){padding:0}
+.studio-pair{grid-template-columns:1fr 1fr;background:#121212;border-radius:6px;gap:0;padding:3px}
+.studio-pair button{background:none;font-size:10px;color:#888;text-transform:uppercase;min-height:22px;padding:2px}
+.studio-pair button[aria-pressed=true]{background:#303030;color:white;text-decoration:underline var(--c) 2px;text-underline-offset:3px}
+.harmony{grid-template-columns:1fr 2fr 1fr;min-height:370px}
+.harmony>div:not(.harmony-center),.harmony-layers>div{display:flex;flex-direction:column;gap:18px;min-width:0}
+.harmony-center{min-width:0;border-inline:1px solid #101010;padding-inline:6px}
+.harmony-layers{grid-template-columns:1fr 1fr}
+.harmony-graph{height:120px;position:relative;margin:15px 18px 24px;border-bottom:2px solid #555;background:repeating-linear-gradient(#393939 0 1px,transparent 1px 25%)}
+.harmony-graph i{position:absolute;bottom:0;width:3px;background:var(--c);transform:translateX(-50%)}
+.harmony-graph button{position:absolute;min-height:30px;transform:translate(-50%,50%);width:30px;height:30px;padding:0;border-radius:50%;border:4px solid #078f80;background:white;color:#111;font-size:10px}
+.harmony-settings{grid-template-columns:repeat(4,minmax(0,1fr));margin-top:18px;min-height:350px;align-content:start;row-gap:26px}
+@media(max-width:600px){.studio-inner{min-width:0}.drawbars{gap:3px;font-size:9px}.drawbars .synth-toggle{font-size:9px;padding:2px}.organ-sections,.harmony,.harmony-settings{grid-template-columns:1fr 1fr}.organ-sections>div:last-child,.harmony-center{grid-column:1/-1}.harmony-center{grid-row:1}}
 </style>
   </head>
   <body>

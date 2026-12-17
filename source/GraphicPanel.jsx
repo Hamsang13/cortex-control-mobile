@@ -1,7 +1,7 @@
 ﻿import React,{useEffect,useRef,useState} from "react";
 import {SceneMark} from "./ChoiceParameter";
 
-const bandName=/^\d+(?:k)?hz$/i;
+const bandName=/^\d+(?:\.\d+)?\s*(?:k\d*)?hz$/i;
 export function isGraphicEQ(block){
   return block?.category==="Equalizer" && block.params.filter(p=>bandName.test(p.name)).length===9;
 }

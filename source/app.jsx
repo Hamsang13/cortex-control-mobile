@@ -1,6 +1,7 @@
 import {createPortal} from "react-dom";
 import IRPanel from "./IRPanel";
 import MultivoicerPanel from "./MultivoicerPanel.jsx";
+import StudioPanel,{hasStudioPanel} from "./StudioPanel.jsx";
 import GraphicPanel,{isGraphicEQ} from "./GraphicPanel.jsx";
 import ParametricPanel from "./ParametricPanel.jsx";
 import SynthPanel from "./SynthPanel.jsx";
@@ -503,7 +504,7 @@ function Knob({ p, scene, commit, assign, disabled, readOnly, pedalValue }) {
     p.options[Math.round(value * (p.options.length - 1))] ??
     (p.steps > 1 && !(["float","floatWithLed","fader"].includes(p.type) && !p.normalized)
       ? String(Math.round(value * (p.steps - 1)) + 1)
-      : real.toFixed(p.integer ? 0 : 1) + " " + (p.normalized && !p.curve && !p.points ? "%" : p.unit)));
+      : real.toFixed(p.digits ?? (p.integer ? 0 : 1)).replace(/^-0(?=([.]0+)?$)/,"0") + " " + (p.normalized && !p.curve && !p.points ? "%" : p.unit)));
   return (
     <button
       ref={knob} onDoubleClick={()=>{if(!readOnly && !disabled && Number.isFinite(p.defaultNormalized))commit(p.defaultNormalized);}}
@@ -544,6 +545,19 @@ function Knob({ p, scene, commit, assign, disabled, readOnly, pedalValue }) {
       <output>{current == null ? "—" : formatted}</output>
     </button>
   );
+}
+// Display precision observed in Quad Cortex Control 4.2. Wire values stay normalized.
+const precision42 = {
+  1200: {"GAIN TRIM":0}, 3009:{MIX:0},
+  5031: {RELEASE:2}, 5032:{ATTACK:2, RELEASE:2},
+  5033: {RATIO:2, RELEASE:0}, 5034:{RATIO:2, RELEASE:0},
+  7048: {MIX:0,RATE:2,DEPTH:0}, 7049:{SPEED:0,DEPTH:0},
+  8042: {MIX:0,DECAY:0,"PRE DELAY":0,BASS:0,TREBLE:0,DIFFUSION:0,MODULATION:0,OUTPUT:2},
+  9023: {RANGE:0,ATTACK:0,DECAY:0}, 18021:{ATTACK:0}
+};
+function displayParam(model,p){
+  const digits=precision42[model]?.[p.name];
+  return digits==null?p:{...p,digits};
 }
 function ParameterControl(props) {
   const { p } = props;
@@ -2873,7 +2887,11 @@ function App() {
                 setPoints={points=>queueEditorEdit("split",points)}
                 assign={p=>queueEditorEdit("route-assign",{index:p.index})}/>}
               {looperSelected && performanceLocked && (!gig || paramsOpen) && <><div className="panelhead"><span className="grow">{active.name}</span>{editorToggle}</div><LooperPanel key={[s.identity,active.row,active.col,looperLayoutVersion].join(":")} identity={s.identity} usbSession={s.usbSession} block={active} online={!!liveState} locked={performanceLocked} showControls={performanceLocked || !shownPage} /></>}
-              {!performanceLocked && active && (!gig || paramsOpen) && (active.irSlots ? <IRPanel key={[s.identity,active.row,active.col,active.model].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index})} select={(slot,entry)=>blockAction("ir-select",{slot,key:entry.key,name:entry.name})} load={loadIRLibrary}/> : isGraphicEQ(active) ? <GraphicPanel key={[s.identity,active.row,active.col,active.model,s.scene].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : [4000,4001].includes(active.model) ? <ParametricPanel key={[s.identity,active.row,active.col].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : [18012,30001].includes(active.model) ? React.createElement(active.model===18012?MultivoicerPanel:SynthPanel,{key:[s.identity,active.row,active.col,active.model,s.scene].join(":"),block:active,scene:s.scene,Parameter:BlockParameter,menu:editorMenu,power:powerButton,readOnly:paused,write:writeKnob,assign:p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}) : active.params.some(p=>p.index===1 && p.textOptions) && active.params.some(p=>p.index===9 && p.textOptions) ?
+              {!performanceLocked && active && (!gig || paramsOpen) && (active.irSlots ? <IRPanel key={[s.identity,active.row,active.col,active.model].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index})} select={(slot,entry)=>blockAction("ir-select",{slot,key:entry.key,name:entry.name})} load={loadIRLibrary}/> : !assigning && hasStudioPanel(active) ? <StudioPanel
+                key={[s.identity,active.row,active.col,active.model,s.scene].join(":")} block={active} scene={s.scene}
+                Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob}
+                openPresets={()=>{if(!paused&&!s.audition)blockMenuRef.current?.openPresets()}}
+                assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : isGraphicEQ(active) ? <GraphicPanel key={[s.identity,active.row,active.col,active.model,s.scene].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : [4000,4001].includes(active.model) ? <ParametricPanel key={[s.identity,active.row,active.col].join(":")} block={active} scene={s.scene} Parameter={BlockParameter} menu={editorMenu} power={powerButton} readOnly={paused} write={writeKnob} assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}/> : [18012,30001].includes(active.model) ? React.createElement(active.model===18012?MultivoicerPanel:SynthPanel,{key:[s.identity,active.row,active.col,active.model,s.scene].join(":"),block:active,scene:s.scene,Parameter:BlockParameter,menu:editorMenu,power:powerButton,readOnly:paused,write:writeKnob,assign:p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}) : active.params.some(p=>p.index===1 && p.textOptions) && active.params.some(p=>p.index===9 && p.textOptions) ?
                 <CabinetPanel isInactive={isInactive} menu={editorMenu} key={[s.identity,active.row,active.col,active.model,s.scene,usbPaused].join("-")} block={active} scene={s.scene}
                   readOnly={paused} previewCabinet={usbPaused ? previewCabinet : null} commit={writeKnob} Parameter={BlockParameter}
                   assign={p=>blockAction("assign",{index:p.index,rev:s.rev,scene:s.scene})}
@@ -2919,7 +2937,7 @@ function App() {
                           s.scene,
                         ].join("-")}
                         meterTarget={liveState?{row:active.row,col:active.col,identity:s.identity,usbSession:s.usbSession}:null}
-                        p={active.model===26003?{...p,crusher:true}:looperSelected && [10,11].includes(p.index)?{...p,offAt:p.index===10?0:1}:p}
+                        p={active.model===26003?{...p,crusher:true}:looperSelected && [10,11].includes(p.index)?{...p,offAt:p.index===10?0:1}:displayParam(active.model,p)}
                         readOnly={paused}
                         disabled={isInactive(p, active.params, s.scene) || (looperSelected && [19,20,22].includes(p.index) && !active.params.find(x=>x.index===18)?.values[s.scene])}
                         scene={s.scene}

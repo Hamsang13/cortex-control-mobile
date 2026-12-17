@@ -31,7 +31,7 @@ def read_controller():
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName UIAutomationClient
-$p=@(Get-Process -Name 'Cortex Control' -ErrorAction SilentlyContinue | Where-Object MainWindowHandle)
+$p=@(Get-Process -Name 'Cortex Control','Quad Cortex Control' -ErrorAction SilentlyContinue | Where-Object MainWindowHandle)
 if($p.Count -ne 1){exit 1}
 $r=[Windows.Automation.AutomationElement]::FromHandle($p[0].MainWindowHandle)
 $c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)

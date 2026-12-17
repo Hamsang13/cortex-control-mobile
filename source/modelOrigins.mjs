@@ -20,6 +20,31 @@ const sources = new Map();
 function register(group, names, original, source, kind = "documented") {
   for (const name of names) sources.set(group+"/"+name, {original, source, kind});
 }
+// Match only native entries reported by the unit. Never infer USB model IDs.
+const release42 = "https://neuraldsp.com/quad-cortex-updates/coros-and-quad-cortex-control-4-2-0-are-now-available";
+export const devices42 = new Map([
+  ["Corn Vixen", "Cornford Hellcat"],
+  ["US DLX Tweed 57", "Fender Tweed Deluxe '57"],
+  ["US Tweed Basslad Reissue", "Fender Bassman Tweed"],
+  ["Rocklad 100", "Scholz Rockman X100"],
+  ["Poly Octaver Ensemble", "Electro-Harmonix POG2"],
+  ["Drawbar Organ Synth", null],
+  ["Harmony Reverb", null],
+  ["Cielo (ST)", "Strymon BigSky (Cloud)"],
+  ["Timefall", "JAM Pedals WaterFall"],
+  ["Bass Graphic-9", null],
+  ["Soviet Fuzz (Mod)", "Electro-Harmonix Russian Big Muff (modified)"],
+  ["Chief CE2 (Bass Mod)", "BOSS CE-2 (modified)"],
+  ["Bass Auto Wah", null],
+  ["Legendary 87 (ST S/C)", "Universal Audio 1176"],
+  ["VCA Comp (ST S/C)", null],
+  ["Opto Comp (ST S/C)", null],
+  ["Solid State Comp (ST S/C)", "SSL Bus"],
+  ["Adaptive Gate (ST S/C)", null],
+]);
+for (const [name, original] of devices42) {
+  if (original) register("native", [name], original, release42);
+}
 const ampNames = ["1964 Fender Vibroverb", "Two-Rock Signature #83 prototype", "Dumble Steel String Singer #002"];
 const cabinets = ["Fender Vibroverb combo · 15″ CTS", "Two-Rock cabinet · Celestion G12M Greenback", "Dumble cabinet · EVM12L"];
 ["Smooth Operator","Signature 83","Headroom Hero"].forEach((n,i)=>{
@@ -116,6 +141,7 @@ export function additionalOrigin(model, factoryOrigins, tables) {
   const name = (model.name || "").replace(suffix, "");
   if (model.plugin) return sources.get(model.plugin+"/"+name);
   if (!model.capture) {
+    if (devices42.has(model.name)) return sources.get("native/"+model.name);
     // Some firmware prepends the speaker count to the same catalog cab.
     const cab = /^Cabsim\b/i.test(model.category) && name.match(/^212 (Match (?:D30 Sig [AB]|Jefe (?:Sig|V30) 02))$/);
     if (cab && Object.hasOwn(tables.native,cab[1])) return {original:tables.native[cab[1]], source:deviceList, kind:"alias"};

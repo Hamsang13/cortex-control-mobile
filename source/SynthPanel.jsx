@@ -12,7 +12,7 @@ function waveform(shape){
     return i+","+(30+y*21);
   }).join(" ");
 }
-function Info({p}){
+export function Info({p}){
   const [open,setOpen]=useState(false),ref=useRef(null);
   useEffect(()=>{
     if(!open)return;
